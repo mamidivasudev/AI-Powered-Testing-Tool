@@ -1,0 +1,4 @@
+# RecordOnce AI V0.1
+Install Python 3.11 or 3.12 with Tkinter. Run setup.bat then start.bat. Set the actual Ollama base URL and model. Ollama must be running and accessible. Click Start AI Test.
+The AI chooses actions dynamically from the visible DOM. No recorded workflow. The bundled demo runs in Chromium with network requests blocked. Only synthetic login testing is supported; no external websites or real credentials.
+Try valid login (demo / demo123) or invalid login (demo / wrong) and verify the expected message. Reports are saved locally. AI-selected assertions require human review; a match does not prove the original objective. Stop is cooperative and may wait for an ongoing request. Windows GUI, live Ollama and browser execution have not been tested. This is not a general-purpose security sandbox.

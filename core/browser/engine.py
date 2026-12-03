@@ -1,0 +1,266 @@
+"""Playwright browser engine with isolated contexts, multi-tab/iframe support, and safe actions."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Callable
+from playwright.sync_api import (
+    Browser,
+    BrowserContext,
+    Frame,
+    Locator,
+    Page,
+    Playwright,
+    sync_playwright,
+)
+
+from config.settings import ExecutionConfig
+
+
+class BrowserEngine:
+    """Manages an isolated Playwright browser session for a single test run."""
+
+    def __init__(
+        self,
+        config: ExecutionConfig | None = None,
+        url_validator: Callable[[str], bool] | None = None,
+        request_validator: Callable[[str, str, bool], bool] | None = None,
+        storage_state_path: Path | None = None,
+    ) -> None:
+        self.config = config or ExecutionConfig()
+        self._url_validator = url_validator
+        self._request_validator = request_validator
+        self._storage_state_path = storage_state_path
+        self._pw: Playwright | None = None
+        self._browser: Browser | None = None
+        self._context: BrowserContext | None = None
+        self._page: Page | None = None
+        self._active_frame: Frame | None = None
+        self.console_errors: list[str] = []
+        self.failed_requests: list[str] = []
+
+    @property
+    def page(self) -> Page:
+        if self._page is None:
+            raise RuntimeError("BrowserEngine is not started")
+        return self._page
+
+    @property
+    def active_target(self) -> Page | Frame:
+        """Return the active Frame if switched into an iframe, otherwise the active Page."""
+        return self._active_frame if self._active_frame is not None else self.page
+
+    def start(self) -> None:
+        """Launch browser in an isolated context."""
+        if self._pw is not None:
+            return
+        self._pw = sync_playwright().start()
+        launcher = getattr(self._pw, self.config.browser_type, self._pw.chromium)
+        self._browser = launcher.launch(headless=self.config.headless)
+        ctx_kwargs: dict[str, Any] = {
+            "service_workers": "block",
+            "accept_downloads": False,
+        }
+        if self._storage_state_path and self._storage_state_path.exists():
+            ctx_kwargs["storage_state"] = str(self._storage_state_path)
+        self._context = self._browser.new_context(**ctx_kwargs)
+        if self._request_validator is not None or self._url_validator is not None:
+            self._context.route("**/*", self._handle_route)
+        self._context.on("page", self._on_new_page)
+        self._page = self._context.new_page()
+        self._attach_page_listeners(self._page)
+
+    def _attach_page_listeners(self, page: Page) -> None:
+        page.on("console", self._on_console)
+        page.on("requestfailed", self._on_request_failed)
+
+    def _on_new_page(self, new_page: Page) -> None:
+        self._attach_page_listeners(new_page)
+
+    def _handle_route(self, route) -> None:  # type: ignore[no-untyped-def]
+        req = route.request
+        if self._request_validator is not None:
+            allowed = self._request_validator(req.url, req.method, req.is_navigation_request())
+        elif self._url_validator is not None:
+            allowed = self._url_validator(req.url)
+        else:
+            allowed = True
+        if allowed:
+            route.continue_()
+        else:
+            route.abort()
+
+    def _on_console(self, msg) -> None:  # type: ignore[no-untyped-def]
+        if msg.type == "error":
+            self.console_errors.append(msg.text[:300])
+
+    def _on_request_failed(self, req) -> None:  # type: ignore[no-untyped-def]
+        self.failed_requests.append(f"{req.method} {req.url}")
+
+    def close(self) -> None:
+        """Close page, context, browser, and Playwright safely."""
+        try:
+            if self._context is not None:
+                self._context.close()
+        finally:
+            self._context = None
+            self._page = None
+            self._active_frame = None
+            try:
+                if self._browser is not None:
+                    self._browser.close()
+            finally:
+                self._browser = None
+                if self._pw is not None:
+                    self._pw.stop()
+                    self._pw = None
+
+    def list_tabs(self) -> list[dict[str, Any]]:
+        if self._context is None:
+            return []
+        return [
+            {"index": idx, "url": p.url, "title": p.title(), "active": p == self._page}
+            for idx, p in enumerate(self._context.pages)
+        ]
+
+    def switch_tab(self, index: int) -> str:
+        if self._context is None:
+            raise RuntimeError("BrowserEngine is not started")
+        pages = self._context.pages
+        if index < 0 or index >= len(pages):
+            raise ValueError(f"Tab index {index} out of range (0..{len(pages) - 1})")
+        self._page = pages[index]
+        self._active_frame = None
+        self._page.bring_to_front()
+        return self._page.url
+
+    def switch_frame(self, target: str) -> str:
+        """Switch to an iframe by name, id, or CSS selector, or 'main' to return to top page."""
+        cleaned = target.strip()
+        if not cleaned or cleaned.lower() in ("main", "top", "default"):
+            self._active_frame = None
+            return "main"
+        for frame in self.page.frames:
+            if frame.name == cleaned:
+                self._active_frame = frame
+                return frame.name or frame.url
+        el = self.page.locator(cleaned).first
+        if el.count() == 0:
+            raise ValueError(f"Frame not found: {target}")
+        frame_obj = el.content_frame()
+        if frame_obj is None:
+            raise ValueError(f"Element '{target}' is not an iframe")
+        self._active_frame = frame_obj
+        return frame_obj.name or frame_obj.url
+
+    def resolve_unique(self, locator_str: str) -> Locator:
+        """Resolve a locator string in the active target and ensure uniqueness."""
+        loc = self.active_target.locator(locator_str)
+        count = loc.count()
+        if count == 0:
+            raise ValueError(f"Element not found for locator: {locator_str}")
+        if count > 1:
+            raise ValueError(f"Ambiguous locator ({count} matches): {locator_str}")
+        return loc
+
+    def navigate(self, url: str) -> str:
+        self._active_frame = None
+        self.page.goto(url, timeout=self.config.navigation_timeout_ms, wait_until="domcontentloaded")
+        try:
+            self.page.wait_for_load_state("networkidle", timeout=3000)
+        except Exception:  # noqa: BLE001
+            pass
+        return self.page.url
+
+    def back(self) -> str:
+        self._active_frame = None
+        self.page.go_back(timeout=self.config.navigation_timeout_ms, wait_until="domcontentloaded")
+        return self.page.url
+
+    def forward(self) -> str:
+        self._active_frame = None
+        self.page.go_forward(timeout=self.config.navigation_timeout_ms, wait_until="domcontentloaded")
+        return self.page.url
+
+    def refresh(self) -> str:
+        self._active_frame = None
+        self.page.reload(timeout=self.config.navigation_timeout_ms, wait_until="domcontentloaded")
+        return self.page.url
+
+    def click(self, locator_str: str) -> None:
+        loc = self.resolve_unique(locator_str)
+        loc.wait_for(state="visible", timeout=self.config.action_timeout_ms)
+        if not loc.is_enabled():
+            raise ValueError(f"Element is disabled: {locator_str}")
+        loc.click(timeout=self.config.action_timeout_ms)
+        self.page.wait_for_load_state("domcontentloaded", timeout=self.config.navigation_timeout_ms)
+        try:
+            self.page.wait_for_load_state("networkidle", timeout=4000)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def fill(self, locator_str: str, value: str) -> None:
+        loc = self.resolve_unique(locator_str)
+        loc.wait_for(state="visible", timeout=self.config.action_timeout_ms)
+        if not loc.is_enabled():
+            raise ValueError(f"Element is disabled: {locator_str}")
+        loc.fill(value, timeout=self.config.action_timeout_ms)
+
+    def clear_input(self, locator_str: str) -> None:
+        self.fill(locator_str, "")
+
+    def select_option(self, locator_str: str, value: str) -> None:
+        loc = self.resolve_unique(locator_str)
+        loc.wait_for(state="visible", timeout=self.config.action_timeout_ms)
+        loc.select_option(value, timeout=self.config.action_timeout_ms)
+
+    def check(self, locator_str: str) -> None:
+        loc = self.resolve_unique(locator_str)
+        loc.check(timeout=self.config.action_timeout_ms)
+
+    def uncheck(self, locator_str: str) -> None:
+        loc = self.resolve_unique(locator_str)
+        loc.uncheck(timeout=self.config.action_timeout_ms)
+
+    def press_key(self, key: str) -> None:
+        self.page.keyboard.press(key)
+
+    def scroll(self, direction: str = "down", amount: int = 400) -> None:
+        delta = amount if direction == "down" else -amount
+        self.page.mouse.wheel(0, delta)
+
+    def hover(self, locator_str: str) -> None:
+        loc = self.resolve_unique(locator_str)
+        loc.hover(timeout=self.config.action_timeout_ms)
+
+    def read_text(self, locator_str: str) -> str:
+        loc = self.resolve_unique(locator_str)
+        return loc.inner_text(timeout=self.config.action_timeout_ms)
+
+    def read_table(self, locator_str: str) -> dict[str, Any]:
+        """Extract headers and rows from a visible HTML table."""
+        loc = self.resolve_unique(locator_str)
+        loc.wait_for(state="visible", timeout=self.config.action_timeout_ms)
+        return loc.evaluate(
+            """(table) => {
+              const headers = Array.from(table.querySelectorAll('thead th, tr:first-child th')).map(th => th.innerText.trim());
+              const rows = Array.from(table.querySelectorAll('tbody tr, tr')).map(tr =>
+                Array.from(tr.querySelectorAll('td')).map(td => td.innerText.trim())
+              ).filter(r => r.length > 0);
+              return { headers, rows };
+            }"""
+        )
+
+    def wait_for_element(self, locator_str: str, timeout_ms: int | None = None) -> None:
+        loc = self.active_target.locator(locator_str).first
+        loc.wait_for(state="visible", timeout=timeout_ms or self.config.action_timeout_ms)
+
+    def wait_for_text(self, text: str, timeout_ms: int | None = None) -> None:
+        self.active_target.get_by_text(text).first.wait_for(
+            state="visible", timeout=timeout_ms or self.config.action_timeout_ms
+        )
+
+    def screenshot(self, path: Path) -> str:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.page.screenshot(path=str(path), full_page=False)
+        return str(path)

@@ -1,0 +1,168 @@
+"""SQLAlchemy ORM entities for RecordOnce AI (Section 36)."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class ProjectRow(Base):
+    __tablename__ = "projects"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(120), unique=True, index=True)
+    app_name: Mapped[str] = mapped_column(String(160), default="")
+    description: Mapped[str] = mapped_column(Text, default="")
+    owner: Mapped[str] = mapped_column(String(120), default="QA Team")
+    default_model: Mapped[str] = mapped_column(String(100), default="qwen2.5:7b")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class EnvironmentRow(Base):
+    __tablename__ = "environments"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(60))
+    base_url: Mapped[str] = mapped_column(String(500), default="")
+    allowed_hosts_json: Mapped[str] = mapped_column(Text, default='["localhost","127.0.0.1"]')
+    allowed_asset_hosts_json: Mapped[str] = mapped_column(Text, default="[]")
+    read_only: Mapped[bool] = mapped_column(Boolean, default=False)
+    allow_destructive: Mapped[bool] = mapped_column(Boolean, default=False)
+    require_approval: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class CredentialRefRow(Base):
+    __tablename__ = "credential_references"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    alias: Mapped[str] = mapped_column(String(100), unique=True, index=True)
+    username: Mapped[str] = mapped_column(String(200), default="")
+    description: Mapped[str] = mapped_column(String(255), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class TestCaseRow(Base):
+    __tablename__ = "test_cases"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    project_name: Mapped[str] = mapped_column(String(120), index=True, default="Hospital Management")
+    name: Mapped[str] = mapped_column(String(200), index=True)
+    module: Mapped[str] = mapped_column(String(100), default="General")
+    description: Mapped[str] = mapped_column(Text, default="")
+    preconditions: Mapped[str] = mapped_column(Text, default="")
+    url: Mapped[str] = mapped_column(String(500), default="")
+    instruction: Mapped[str] = mapped_column(Text)
+    expected_results: Mapped[str] = mapped_column(Text)
+    priority: Mapped[str] = mapped_column(String(30), default="Medium")
+    tags: Mapped[str] = mapped_column(String(255), default="")
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class TestCaseVersionRow(Base):
+    __tablename__ = "test_case_versions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    test_case_id: Mapped[int] = mapped_column(ForeignKey("test_cases.id", ondelete="CASCADE"), index=True)
+    version: Mapped[int] = mapped_column(Integer)
+    instruction: Mapped[str] = mapped_column(Text)
+    expected_results: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class TestDatasetRow(Base):
+    __tablename__ = "test_datasets"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(150), unique=True, index=True)
+    source_type: Mapped[str] = mapped_column(String(30), default="json")
+    rows_json: Mapped[str] = mapped_column(Text, default="[]")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class TestSuiteRow(Base):
+    __tablename__ = "test_suites"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(150), unique=True, index=True)
+    description: Mapped[str] = mapped_column(Text, default="")
+    stop_on_failure: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class SuiteTestCaseRow(Base):
+    __tablename__ = "suite_test_cases"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    suite_id: Mapped[int] = mapped_column(ForeignKey("test_suites.id", ondelete="CASCADE"), index=True)
+    test_case_id: Mapped[int] = mapped_column(ForeignKey("test_cases.id", ondelete="CASCADE"), index=True)
+    order_index: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class ExecutionRunRow(Base):
+    __tablename__ = "execution_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    project_name: Mapped[str] = mapped_column(String(120), default="Hospital Management")
+    environment_name: Mapped[str] = mapped_column(String(60), default="Local")
+    test_case_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    suite_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    objective: Mapped[str] = mapped_column(Text)
+    url: Mapped[str] = mapped_column(String(500))
+    status: Mapped[str] = mapped_column(String(40), index=True)
+    duration_seconds: Mapped[float] = mapped_column(Float, default=0.0)
+    total_actions: Mapped[int] = mapped_column(Integer, default=0)
+    ai_request_count: Mapped[int] = mapped_column(Integer, default=0)
+    summary: Mapped[str] = mapped_column(Text, default="")
+    report_json_path: Mapped[str] = mapped_column(String(500), default="")
+    started_at: Mapped[str] = mapped_column(String(40), default="")
+    ended_at: Mapped[str] = mapped_column(String(40), default="")
+
+
+class ExecutionStepRow(Base):
+    __tablename__ = "execution_steps"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[str] = mapped_column(String(64), index=True)
+    step_number: Mapped[int] = mapped_column(Integer)
+    tool_name: Mapped[str] = mapped_column(String(60))
+    status: Mapped[str] = mapped_column(String(30))
+    result_summary: Mapped[str] = mapped_column(Text)
+
+
+class AssertionResultRow(Base):
+    __tablename__ = "assertion_results"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[str] = mapped_column(String(64), index=True)
+    assertion_id: Mapped[str] = mapped_column(String(64))
+    passed: Mapped[bool] = mapped_column(Boolean)
+    expected_value: Mapped[str] = mapped_column(Text)
+    actual_value: Mapped[str] = mapped_column(Text)
+
+
+class SafetyEventRow(Base):
+    __tablename__ = "safety_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[str] = mapped_column(String(64), index=True)
+    message: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class AuditLogRow(Base):
+    __tablename__ = "audit_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    actor: Mapped[str] = mapped_column(String(80), default="system")
+    action: Mapped[str] = mapped_column(String(120))
+    details: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
