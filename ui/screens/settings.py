@@ -1,4 +1,4 @@
-"""Application and Ollama Settings screen (Section 5)."""
+"""Application and Ollama Settings screen matching the reference Settings UI."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
-    QFormLayout,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -21,7 +21,13 @@ from PySide6.QtWidgets import (
 
 from ai.ollama.client import OllamaClient, OllamaError
 from config.settings import AppSettings
-from ui.components.widgets import make_card
+from ui.components.widgets import (
+    make_card,
+    make_icon_input,
+    make_page_header,
+    make_status_pill,
+)
+from ui.themes.icons import svg_icon, svg_pixmap
 
 
 class SettingsScreen(QWidget):
@@ -38,16 +44,21 @@ class SettingsScreen(QWidget):
         self.on_theme_change = on_theme_change
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 20, 24, 20)
+        root.setContentsMargins(24, 18, 24, 18)
         root.setSpacing(14)
 
-        title = QLabel("Settings")
-        title.setObjectName("PageTitle")
-        root.addWidget(title)
+        root.addLayout(
+            make_page_header(
+                "Settings",
+                "Configure AI models, execution limits and application preferences",
+                "settings",
+            )
+        )
 
-        card, card_lay = make_card("Ollama & Execution Configuration")
-        form = QFormLayout()
-        form.setSpacing(10)
+        card, card_lay = make_card("Ollama & Execution Configuration", icon_name="robot")
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(18)
+        grid.setVerticalSpacing(12)
 
         self.url_input = QLineEdit(self.settings.ollama.base_url)
         self.text_model = QComboBox()
@@ -83,32 +94,60 @@ class SettingsScreen(QWidget):
         self.theme_combo.addItems(["Dark", "Light"])
         self.theme_combo.currentTextChanged.connect(self.on_theme_change)
 
-        form.addRow("Ollama Server URL", self.url_input)
-        form.addRow("Text Model", self.text_model)
-        form.addRow("Vision Model", self.vision_model)
-        form.addRow("Temperature", self.temp_spin)
-        form.addRow("Context Limit", self.ctx_spin)
-        form.addRow("Request Timeout (s)", self.timeout_spin)
-        form.addRow("Max AI Actions", self.max_actions_spin)
-        form.addRow("Vision", self.vision_chk)
-        form.addRow("Theme", self.theme_combo)
-        card_lay.addLayout(form)
-
-        btn_row = QHBoxLayout()
-        test_btn = QPushButton("Test Connection")
-        test_btn.setObjectName("SecondaryButton")
-        test_btn.clicked.connect(self._test_connection)
-
-        refresh_btn = QPushButton("Refresh Models")
-        refresh_btn.setObjectName("SecondaryButton")
+        refresh_btn = QPushButton(" Refresh Models")
+        refresh_btn.setObjectName("OutlinePurpleButton")
+        refresh_btn.setIcon(svg_icon("refresh", "#ddd6fe", 14))
         refresh_btn.clicked.connect(self._refresh_models)
 
-        save_btn = QPushButton("Apply Settings")
+        rows: list[tuple[str, str, QWidget, QWidget | None]] = [
+            ("globe", "Ollama Server URL *", make_icon_input(self.url_input, "globe"), None),
+            ("file_text", "Text Model *", make_icon_input(self.text_model, "cpu"), refresh_btn),
+            ("image", "Vision Model", make_icon_input(self.vision_model, "image"), None),
+            ("thermometer", "Temperature", self.temp_spin, None),
+            ("test_suites", "Context Limit", self.ctx_spin, None),
+            ("clock", "Request Timeout (s)", self.timeout_spin, None),
+            ("ai_testing", "Max AI Actions", self.max_actions_spin, None),
+            ("eye", "Vision", self.vision_chk, None),
+            ("palette", "Theme", make_icon_input(self.theme_combo, "palette"), None),
+        ]
+
+        for r_idx, (ic_name, label_txt, field_widget, extra_btn) in enumerate(rows):
+            lbl_box = QHBoxLayout()
+            lbl_box.setSpacing(8)
+            ic_lbl = QLabel()
+            ic_lbl.setPixmap(svg_pixmap(ic_name, "#94a3b8", 16))
+            txt_lbl = QLabel(label_txt)
+            txt_lbl.setObjectName("CardLabel")
+            lbl_box.addWidget(ic_lbl)
+            lbl_box.addWidget(txt_lbl)
+            lbl_box.addStretch()
+            grid.addLayout(lbl_box, r_idx, 0)
+            grid.addWidget(field_widget, r_idx, 1)
+            if extra_btn is not None:
+                grid.addWidget(extra_btn, r_idx, 2)
+
+        grid.setColumnStretch(1, 1)
+        card_lay.addLayout(grid)
+        card_lay.addSpacing(8)
+
+        btn_row = QHBoxLayout()
+        test_btn = QPushButton(" Test Connection")
+        test_btn.setObjectName("SecondaryButton")
+        test_btn.setIcon(svg_icon("wifi", "#e2e8f0", 15))
+        test_btn.clicked.connect(self._test_connection)
+
+        self.conn_pill = make_status_pill("READY")
+        pill_lbl = self.conn_pill.findChild(QLabel, "StatusPill")
+        if pill_lbl is not None:
+            pill_lbl.setText("Not tested")
+
+        save_btn = QPushButton(" Apply Settings")
         save_btn.setObjectName("PrimaryButton")
+        save_btn.setIcon(svg_icon("check_circle", "#ffffff", 15))
         save_btn.clicked.connect(self._apply)
 
         btn_row.addWidget(test_btn)
-        btn_row.addWidget(refresh_btn)
+        btn_row.addWidget(self.conn_pill)
         btn_row.addStretch()
         btn_row.addWidget(save_btn)
         card_lay.addLayout(btn_row)
@@ -130,6 +169,12 @@ class SettingsScreen(QWidget):
     def _test_connection(self) -> None:
         self._apply()
         ok, msg = OllamaClient(self.settings.ollama).health_check()
+        pill_lbl = self.conn_pill.findChild(QLabel, "StatusPill")
+        if pill_lbl is not None:
+            pill_lbl.setText("Connected to Ollama" if ok else "Connection Failed")
+            pill_lbl.setProperty("status", "PASS" if ok else "ERROR")
+            pill_lbl.style().unpolish(pill_lbl)
+            pill_lbl.style().polish(pill_lbl)
         if ok:
             QMessageBox.information(self, "Ollama Connected", msg)
         else:

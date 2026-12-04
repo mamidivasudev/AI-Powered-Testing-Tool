@@ -7,13 +7,14 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QSize, Qt, Signal
 
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
@@ -41,7 +42,14 @@ from services.datasets.service import DatasetService
 from services.recordings.service import RecordingService
 from services.test_cases.service import TestCaseService
 from services.test_suites.service import TestSuiteService
-from ui.components.widgets import make_card
+from ui.components.widgets import (
+    make_card,
+    make_icon_input,
+    make_kpi_card,
+    make_page_header,
+    make_status_pill,
+)
+from ui.themes.icons import svg_icon, svg_pixmap
 
 
 class ViewStepsDialog(QDialog):
@@ -165,32 +173,49 @@ class TestCasesScreen(QWidget):
         self.rec_svc = RecordingService(db)
         self.on_load_in_runner = on_load_in_runner
         self._cases = []
+        self._filtered_cases = []
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 14, 20, 14)
-        root.setSpacing(10)
+        root.setContentsMargins(24, 18, 24, 18)
+        root.setSpacing(12)
 
-        title = QLabel("Test Case Management")
-        title.setObjectName("PageTitle")
-        root.addWidget(title)
+        root.addLayout(
+            make_page_header(
+                "Test Case Management",
+                "Create, edit, organize and manage automated test cases",
+                "test_cases",
+            )
+        )
 
         cols = QHBoxLayout()
-        left_card, left_lay = make_card("Saved Test Cases")
+        cols.setSpacing(12)
+        left_card, left_lay = make_card("Saved Test Cases", icon_name="list")
+        self.search_input = QLineEdit()
+        self.search_input.setPlaceholderText("Search test cases...")
+        self.search_input.textChanged.connect(self._apply_filter)
+        left_lay.addWidget(make_icon_input(self.search_input, "search"))
+
         self.table = QTableWidget(0, 5)
         self.table.setHorizontalHeaderLabels(["ID", "Name", "Module", "Ver", "Recording"])
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.currentCellChanged.connect(self._on_select)
         left_lay.addWidget(self.table)
 
         btn_row = QHBoxLayout()
-        dup_btn = QPushButton("Duplicate")
+        dup_btn = QPushButton(" Duplicate")
         dup_btn.setObjectName("SecondaryButton")
+        dup_btn.setIcon(svg_icon("copy", "#e2e8f0", 14))
         dup_btn.clicked.connect(self._duplicate)
-        del_btn = QPushButton("Delete")
+        del_btn = QPushButton(" Delete")
         del_btn.setObjectName("DangerButton")
+        del_btn.setIcon(svg_icon("trash", "#fecdd3", 14))
         del_btn.clicked.connect(self._delete)
-        run_btn = QPushButton("Load in AI Testing")
+        run_btn = QPushButton(" Load in AI Testing")
         run_btn.setObjectName("PrimaryButton")
+        run_btn.setIcon(svg_icon("play", "#ffffff", 14))
         run_btn.clicked.connect(self._load_in_runner)
         btn_row.addWidget(dup_btn)
         btn_row.addWidget(del_btn)
@@ -198,45 +223,58 @@ class TestCasesScreen(QWidget):
         left_lay.addLayout(btn_row)
 
         rec_row = QHBoxLayout()
-        for lbl, cb in [
-            ("View Steps", self._view_steps),
-            ("Delete Recording", self._delete_recording),
-            ("Activate Version", self._activate_version),
+        for lbl, ic, cb in [
+            ("View Steps", "list", self._view_steps),
+            ("Delete Recording", "trash", self._delete_recording),
+            ("Activate Version", "check_circle", self._activate_version),
         ]:
-            b = QPushButton(lbl)
-            b.setObjectName("SecondaryButton")
+            b = QPushButton(f" {lbl}")
+            b.setObjectName("OutlinePurpleButton")
+            b.setIcon(svg_icon(ic, "#ddd6fe", 14))
             b.clicked.connect(cb)
             rec_row.addWidget(b)
         left_lay.addLayout(rec_row)
         cols.addWidget(left_card, stretch=1)
 
-        right_card, right_lay = make_card("Create / Edit Test Case")
+        right_card, right_lay = make_card("Create / Edit Test Case", icon_name="edit")
         self.name_in = QLineEdit()
+        self.name_in.setPlaceholderText("Enter test case name...")
         self.module_in = QLineEdit("General")
         self.url_in = QLineEdit()
+        self.url_in.setPlaceholderText("https://app.example.com/path")
         self.priority_in = QComboBox()
         self.priority_in.addItems(["High", "Medium", "Low"])
         self.expected_in = QLineEdit()
+        self.expected_in.setPlaceholderText("Expected text or assertion | separated")
         self.inst_in = QTextEdit()
-        self.inst_in.setMaximumHeight(90)
+        self.inst_in.setMaximumHeight(100)
+        self.inst_in.setPlaceholderText("Describe the test steps in natural language...")
 
-        for lbl, w in [
-            ("Name", self.name_in),
-            ("Module", self.module_in),
-            ("Target URL", self.url_in),
-            ("Priority", self.priority_in),
-            ("Expected Result(s) (| separated)", self.expected_in),
-            ("Natural Language Instruction", self.inst_in),
+        for lbl, w, ic in [
+            ("Name", make_icon_input(self.name_in, "tag"), None),
+            ("Module", make_icon_input(self.module_in, "projects"), None),
+            ("Target URL", make_icon_input(self.url_in, "globe"), None),
+            ("Priority", make_icon_input(self.priority_in, "alert_circle"), None),
+            ("Expected Result(s) (| separated)", make_icon_input(self.expected_in, "check_circle"), None),
         ]:
-            right_lay.addWidget(QLabel(lbl))
+            fl = QLabel(lbl)
+            fl.setObjectName("CardLabel")
+            right_lay.addWidget(fl)
             right_lay.addWidget(w)
 
+        inst_lbl = QLabel("Natural Language Instruction")
+        inst_lbl.setObjectName("CardLabel")
+        right_lay.addWidget(inst_lbl)
+        right_lay.addWidget(self.inst_in)
+
         save_row = QHBoxLayout()
-        new_btn = QPushButton("Save as New")
+        new_btn = QPushButton(" Save as New")
         new_btn.setObjectName("PrimaryButton")
+        new_btn.setIcon(svg_icon("plus", "#ffffff", 14))
         new_btn.clicked.connect(self._create)
-        upd_btn = QPushButton("Update Selected")
+        upd_btn = QPushButton(" Update Selected")
         upd_btn.setObjectName("SecondaryButton")
+        upd_btn.setIcon(svg_icon("save", "#e2e8f0", 14))
         upd_btn.clicked.connect(self._update)
         save_row.addWidget(new_btn)
         save_row.addWidget(upd_btn)
@@ -248,21 +286,35 @@ class TestCasesScreen(QWidget):
 
     def refresh(self) -> None:
         self._cases = self.svc.list_all()
+        self._apply_filter(self.search_input.text())
+
+    def _apply_filter(self, query: str) -> None:
+        q = query.strip().lower()
+        self._filtered_cases = [
+            tc for tc in self._cases if not q or q in tc.name.lower() or q in tc.module.lower()
+        ]
         self.table.setRowCount(0)
-        for tc in self._cases:
+        for tc in self._filtered_cases:
             r = self.table.rowCount()
             self.table.insertRow(r)
+            self.table.setRowHeight(r, 36)
             self.table.setItem(r, 0, QTableWidgetItem(str(tc.id)))
             self.table.setItem(r, 1, QTableWidgetItem(tc.name))
             self.table.setItem(r, 2, QTableWidgetItem(tc.module))
-            self.table.setItem(r, 3, QTableWidgetItem(f"v{tc.version}"))
+            self.table.setCellWidget(r, 3, make_status_pill(f"v{tc.version}"))
             rec = self.rec_svc.get_active(tc.id)
-            rec_txt = "none" if rec is None else (f"v{rec.version} (needs update)" if rec.needs_update else f"v{rec.version}")
-            self.table.setItem(r, 4, QTableWidgetItem(rec_txt))
+            rec_txt = "None" if rec is None else (f"v{rec.version} (update)" if rec.needs_update else f"v{rec.version}")
+            self.table.setCellWidget(r, 4, make_status_pill(rec_txt))
+
+    def _selected_case(self):
+        row = self.table.currentRow()
+        if 0 <= row < len(self._filtered_cases):
+            return self._filtered_cases[row]
+        return None
 
     def _on_select(self, row: int, *_: int) -> None:
-        if 0 <= row < len(self._cases):
-            tc = self._cases[row]
+        if 0 <= row < len(self._filtered_cases):
+            tc = self._filtered_cases[row]
             self.name_in.setText(tc.name)
             self.module_in.setText(tc.module)
             self.url_in.setText(tc.url)
@@ -285,10 +337,9 @@ class TestCasesScreen(QWidget):
         self.refresh()
 
     def _update(self) -> None:
-        row = self.table.currentRow()
-        if not (0 <= row < len(self._cases)):
+        tc = self._selected_case()
+        if tc is None:
             return
-        tc = self._cases[row]
         self.svc.update(
             tc.id,
             name=self.name_in.text(),
@@ -301,28 +352,27 @@ class TestCasesScreen(QWidget):
         self.refresh()
 
     def _duplicate(self) -> None:
-        row = self.table.currentRow()
-        if 0 <= row < len(self._cases):
-            self.svc.duplicate(self._cases[row].id)
+        tc = self._selected_case()
+        if tc is not None:
+            self.svc.duplicate(tc.id)
             self.refresh()
 
     def _delete(self) -> None:
-        row = self.table.currentRow()
-        if 0 <= row < len(self._cases):
-            self.svc.delete(self._cases[row].id)
+        tc = self._selected_case()
+        if tc is not None:
+            self.svc.delete(tc.id)
             self.refresh()
 
     def _load_in_runner(self) -> None:
-        row = self.table.currentRow()
-        if 0 <= row < len(self._cases) and self.on_load_in_runner:
-            tc = self._cases[row]
+        tc = self._selected_case()
+        if tc is not None and self.on_load_in_runner:
             self.on_load_in_runner(tc.id, tc.url, tc.instruction, tc.expected_results)
 
     def _view_steps(self) -> None:
-        row = self.table.currentRow()
-        if not (0 <= row < len(self._cases)):
+        tc = self._selected_case()
+        if tc is None:
             return
-        rec = self.rec_svc.get_active(self._cases[row].id)
+        rec = self.rec_svc.get_active(tc.id)
         if rec is None:
             QMessageBox.information(self, "No Recording", "This test case has no active recording yet.")
             return
@@ -330,19 +380,19 @@ class TestCasesScreen(QWidget):
         self.refresh()
 
     def _delete_recording(self) -> None:
-        row = self.table.currentRow()
-        if not (0 <= row < len(self._cases)):
+        tc = self._selected_case()
+        if tc is None:
             return
-        rec = self.rec_svc.get_active(self._cases[row].id)
+        rec = self.rec_svc.get_active(tc.id)
         if rec and rec.id is not None:
             self.rec_svc.delete(rec.id)
             self.refresh()
 
     def _activate_version(self) -> None:
-        row = self.table.currentRow()
-        if not (0 <= row < len(self._cases)):
+        tc = self._selected_case()
+        if tc is None:
             return
-        versions = self.rec_svc.list(self._cases[row].id)
+        versions = self.rec_svc.list(tc.id)
         if not versions:
             QMessageBox.information(self, "No Versions", "No recordings found for this test case.")
             return
@@ -385,24 +435,32 @@ class TestSuitesScreen(QWidget):
         self._signals.finished.connect(self._on_suite_finished)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 14, 20, 14)
-        root.setSpacing(10)
+        root.setContentsMargins(24, 18, 24, 18)
+        root.setSpacing(12)
 
-        title = QLabel("Test Suite Management")
-        title.setObjectName("PageTitle")
-        root.addWidget(title)
+        root.addLayout(
+            make_page_header(
+                "Test Suite Management",
+                "Group test cases into suites and configure batch execution",
+                "test_suites",
+            )
+        )
 
         cols = QHBoxLayout()
-        left_card, left_lay = make_card("Saved Suites")
+        cols.setSpacing(12)
+        left_card, left_lay = make_card("Saved Suites", icon_name="test_suites")
         self.suite_list = QListWidget()
         left_lay.addWidget(self.suite_list)
-        ref_btn = QPushButton("Refresh Suites")
-        ref_btn.setObjectName("SecondaryButton")
+        ref_btn = QPushButton(" Refresh Suites")
+        ref_btn.setObjectName("OutlinePurpleButton")
+        ref_btn.setIcon(svg_icon("refresh", "#ddd6fe", 14))
         ref_btn.clicked.connect(self.refresh)
         left_lay.addWidget(ref_btn)
 
         # ---- Run options (suites can now be executed from the UI)
-        left_lay.addWidget(QLabel("Run selected suite"))
+        cfg_lbl = QLabel("Run Configuration")
+        cfg_lbl.setObjectName("CardTitle")
+        left_lay.addWidget(cfg_lbl)
         self.run_cred_combo = QComboBox()
         self.run_ds_combo = QComboBox()
         self.run_hosts = QLineEdit()
@@ -411,20 +469,22 @@ class TestSuitesScreen(QWidget):
         self.run_url.setPlaceholderText("Default URL for cases that have none")
         self.run_headless = QCheckBox("Headless")
         left_lay.addWidget(QLabel("Credential (keyring):"))
-        left_lay.addWidget(self.run_cred_combo)
+        left_lay.addWidget(make_icon_input(self.run_cred_combo, "key"))
         left_lay.addWidget(QLabel("Dataset (run each case once per row):"))
-        left_lay.addWidget(self.run_ds_combo)
-        left_lay.addWidget(self.run_url)
-        left_lay.addWidget(self.run_hosts)
+        left_lay.addWidget(make_icon_input(self.run_ds_combo, "test_data"))
+        left_lay.addWidget(make_icon_input(self.run_url, "globe"))
+        left_lay.addWidget(make_icon_input(self.run_hosts, "safety"))
         left_lay.addWidget(self.run_headless)
         run_row = QHBoxLayout()
         self.run_mode_combo = QComboBox()
         self.run_mode_combo.addItems(["auto", "ai", "replay"])
-        self.run_btn = QPushButton("Run Suite")
+        self.run_btn = QPushButton(" Run Suite")
         self.run_btn.setObjectName("PrimaryButton")
+        self.run_btn.setIcon(svg_icon("play", "#ffffff", 14))
         self.run_btn.clicked.connect(self._run_suite)
-        self.stop_btn = QPushButton("Stop")
+        self.stop_btn = QPushButton(" Stop")
         self.stop_btn.setObjectName("DangerButton")
+        self.stop_btn.setIcon(svg_icon("stop", "#fecdd3", 14))
         self.stop_btn.setEnabled(False)
         self.stop_btn.clicked.connect(self._stop_suite)
         run_row.addWidget(self.run_mode_combo, stretch=1)
@@ -434,24 +494,30 @@ class TestSuitesScreen(QWidget):
         self.run_log = QTextEdit()
         self.run_log.setReadOnly(True)
         self.run_log.setMaximumHeight(110)
+        self.run_log.setPlaceholderText("Suite execution logs will appear here...")
         left_lay.addWidget(self.run_log)
         cols.addWidget(left_card, stretch=1)
 
-        right_card, right_lay = make_card("Create Suite")
+        right_card, right_lay = make_card("Create / Edit Test Suite", icon_name="edit")
         self.suite_name = QLineEdit()
         self.suite_name.setPlaceholderText("e.g. Smoke Suite")
         self.stop_fail_chk = QCheckBox("Stop on Failure")
         self.cases_list = QListWidget()
         self.cases_list.setSelectionMode(QListWidget.SelectionMode.MultiSelection)
 
-        right_lay.addWidget(QLabel("Suite Name"))
-        right_lay.addWidget(self.suite_name)
+        sn_lbl = QLabel("Suite Name")
+        sn_lbl.setObjectName("CardLabel")
+        right_lay.addWidget(sn_lbl)
+        right_lay.addWidget(make_icon_input(self.suite_name, "tag"))
         right_lay.addWidget(self.stop_fail_chk)
-        right_lay.addWidget(QLabel("Select Test Cases (Ctrl+Click for multiple)"))
+        sc_lbl = QLabel("Select Test Cases (Ctrl+Click for multiple)")
+        sc_lbl.setObjectName("CardLabel")
+        right_lay.addWidget(sc_lbl)
         right_lay.addWidget(self.cases_list)
 
-        create_btn = QPushButton("Create Test Suite")
+        create_btn = QPushButton(" Create Test Suite")
         create_btn.setObjectName("PrimaryButton")
+        create_btn.setIcon(svg_icon("plus", "#ffffff", 15))
         create_btn.clicked.connect(self._create_suite)
         right_lay.addWidget(create_btn)
         cols.addWidget(right_card, stretch=1)
@@ -572,40 +638,84 @@ class TestDataScreen(QWidget):
         super().__init__(parent)
         self.ds_svc = DatasetService(db)
         self.cred_mgr = CredentialManager(db)
+        self._pass_visible = False
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 14, 20, 14)
-        root.setSpacing(10)
+        root.setContentsMargins(24, 18, 24, 18)
+        root.setSpacing(12)
 
-        title = QLabel("Test Data & Secure Credentials")
-        title.setObjectName("PageTitle")
-        root.addWidget(title)
+        root.addLayout(
+            make_page_header(
+                "Test Data & Secure Credentials",
+                "Manage test datasets and encrypted credentials for your test automation",
+                "test_data",
+            )
+        )
 
         cols = QHBoxLayout()
-        ds_card, ds_lay = make_card("Datasets (CSV / Excel / JSON)")
+        cols.setSpacing(12)
+        ds_card, ds_lay = make_card("Datasets (CSV / Excel / JSON)", icon_name="test_data")
+        self.ds_search = QLineEdit()
+        self.ds_search.setPlaceholderText("Search datasets...")
+        self.ds_search.textChanged.connect(self._filter_datasets)
+        ds_lay.addWidget(make_icon_input(self.ds_search, "search"))
+
         self.ds_list = QListWidget()
-        ds_lay.addWidget(self.ds_list)
-        imp_btn = QPushButton("Import Dataset File...")
-        imp_btn.setObjectName("PrimaryButton")
+        ds_lay.addWidget(self.ds_list, stretch=1)
+        imp_btn = QPushButton(" Import Dataset File...")
+        imp_btn.setObjectName("OutlinePurpleButton")
+        imp_btn.setIcon(svg_icon("upload", "#ddd6fe", 15))
         imp_btn.clicked.connect(self._import_dataset)
         ds_lay.addWidget(imp_btn)
         cols.addWidget(ds_card, stretch=1)
 
-        cred_card, cred_lay = make_card("Secure Credentials (OS Keyring)")
+        cred_card, cred_lay = make_card("Secure Credentials (OS Keyring)", icon_name="key")
         self.cred_list = QListWidget()
+        self.cred_list.setMaximumHeight(150)
         cred_lay.addWidget(self.cred_list)
+
         self.alias_in = QLineEdit()
-        self.alias_in.setPlaceholderText("Alias (e.g. HMS_QA)")
+        self.alias_in.setPlaceholderText("e.g., HMS, QA")
         self.user_in = QLineEdit()
-        self.user_in.setPlaceholderText("Username")
+        self.user_in.setPlaceholderText("Enter username")
         self.pass_in = QLineEdit()
         self.pass_in.setEchoMode(QLineEdit.EchoMode.Password)
-        self.pass_in.setPlaceholderText("Password (stored in Windows Credential Manager)")
-        cred_lay.addWidget(self.alias_in)
-        cred_lay.addWidget(self.user_in)
-        cred_lay.addWidget(self.pass_in)
-        save_cred_btn = QPushButton("Save Credential")
+        self.pass_in.setPlaceholderText("Enter password (stored in Windows Credential Manager)")
+
+        self._eye_btn = QPushButton()
+        self._eye_btn.setObjectName("IconButton")
+        self._eye_btn.setIcon(svg_icon("eye", "#94a3b8", 16))
+        self._eye_btn.clicked.connect(self._toggle_password_visibility)
+
+        for lbl, w in [
+            ("Alias (e.g., HMS, QA) *", make_icon_input(self.alias_in, "tag")),
+            ("Username *", make_icon_input(self.user_in, "user")),
+            ("Password *", make_icon_input(self.pass_in, "lock", trailing_widget=self._eye_btn)),
+        ]:
+            fl = QLabel(lbl)
+            fl.setObjectName("CardLabel")
+            cred_lay.addWidget(fl)
+            cred_lay.addWidget(w)
+
+        note_box = QFrame()
+        note_box.setObjectName("SubCard")
+        nb_lay = QHBoxLayout(note_box)
+        nb_lay.setContentsMargins(10, 8, 10, 8)
+        nb_ic = QLabel()
+        nb_ic.setPixmap(svg_pixmap("safety", "#94a3b8", 16))
+        nb_txt = QLabel(
+            "Credentials are securely stored in the Windows Credential Manager (OS Keyring) "
+            "and are not saved in the application."
+        )
+        nb_txt.setObjectName("MutedText")
+        nb_txt.setWordWrap(True)
+        nb_lay.addWidget(nb_ic)
+        nb_lay.addWidget(nb_txt, stretch=1)
+        cred_lay.addWidget(note_box)
+
+        save_cred_btn = QPushButton(" Save Credential")
         save_cred_btn.setObjectName("PrimaryButton")
+        save_cred_btn.setIcon(svg_icon("save", "#ffffff", 15))
         save_cred_btn.clicked.connect(self._save_cred)
         cred_lay.addWidget(save_cred_btn)
         cols.addWidget(cred_card, stretch=1)
@@ -613,14 +723,29 @@ class TestDataScreen(QWidget):
         root.addLayout(cols, stretch=1)
         self.refresh()
 
+    def _toggle_password_visibility(self) -> None:
+        self._pass_visible = not self._pass_visible
+        self.pass_in.setEchoMode(
+            QLineEdit.EchoMode.Normal if self._pass_visible else QLineEdit.EchoMode.Password
+        )
+        self._eye_btn.setIcon(svg_icon("eye_off" if self._pass_visible else "eye", "#94a3b8", 16))
+
     def refresh(self) -> None:
-        self.ds_list.clear()
-        for ds in self.ds_svc.list_datasets():
-            rows = self.ds_svc.get_rows(ds)
-            self.ds_list.addItem(f"{ds.name} [{ds.source_type}] — {len(rows)} rows")
+        self._all_ds = [
+            f"{ds.name} [{ds.source_type}] — {len(self.ds_svc.get_rows(ds))} rows"
+            for ds in self.ds_svc.list_datasets()
+        ]
+        self._filter_datasets(self.ds_search.text())
         self.cred_list.clear()
         for c in self.cred_mgr.list_aliases():
             self.cred_list.addItem(f"{c.alias} (user: {c.username}, secret: ***)")
+
+    def _filter_datasets(self, query: str) -> None:
+        q = query.strip().lower()
+        self.ds_list.clear()
+        for item_txt in getattr(self, "_all_ds", []):
+            if not q or q in item_txt.lower():
+                self.ds_list.addItem(item_txt)
 
     def _import_dataset(self) -> None:
         path_str, _ = QFileDialog.getOpenFileName(
@@ -652,54 +777,117 @@ class ReportsScreen(QWidget):
         super().__init__(parent)
         self.exporter = ReportExporter()
         self._paths: list[Path] = []
+        self._records: list[tuple[Path, dict[str, Any]]] = []
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 14, 20, 14)
-        root.setSpacing(10)
+        root.setContentsMargins(24, 18, 24, 18)
+        root.setSpacing(12)
 
-        title = QLabel("Reports & Exports")
-        title.setObjectName("PageTitle")
-        root.addWidget(title)
+        root.addLayout(
+            make_page_header(
+                "Reports & Exports",
+                "View execution results and export reports in multiple formats",
+                "reports",
+            )
+        )
 
-        card, lay = make_card("Available Execution Reports")
+        # 6 KPI Summary Cards
+        kpi_row = QHBoxLayout()
+        kpi_row.setSpacing(10)
+        self._kpi_labels: dict[str, QLabel] = {}
+        for key, lbl, ic, var in [
+            ("total", "Total Runs", "play", "purple"),
+            ("passed", "Passed", "check_circle", "green"),
+            ("failed", "Failed", "x_circle", "red"),
+            ("incomplete", "Incomplete", "hourglass", "amber"),
+            ("blocked", "Blocked", "ban", "blue"),
+            ("cancelled", "Cancelled", "calendar", "slate"),
+        ]:
+            c, val = make_kpi_card(lbl, "0", icon_name=ic, variant=var)
+            self._kpi_labels[key] = val
+            kpi_row.addWidget(c, stretch=1)
+        root.addLayout(kpi_row)
+
+        card, lay = make_card("Available Execution Reports", icon_name="file_text")
+        filter_row = QHBoxLayout()
+        filter_row.addStretch()
+        self.search_input = QLineEdit()
+        self.search_input.setPlaceholderText("Search by Run ID or Objective...")
+        self.search_input.setMinimumWidth(260)
+        self.search_input.textChanged.connect(self._apply_filter)
+        filter_row.addWidget(make_icon_input(self.search_input, "search"))
+        lay.addLayout(filter_row)
+
         self.table = QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels(["Run ID", "Mode", "Status", "Objective", "Healed", "Duration"])
         self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         lay.addWidget(self.table)
 
         btn_row = QHBoxLayout()
-        for fmt in ("HTML", "PDF", "Excel"):
-            b = QPushButton(f"Export {fmt}")
+        btn_row.setSpacing(10)
+        for fmt, ic in [("HTML", "code"), ("PDF", "file_text"), ("Excel", "test_data")]:
+            b = QPushButton(f" Export {fmt}")
             b.setObjectName("PrimaryButton" if fmt == "HTML" else "SecondaryButton")
+            b.setIcon(svg_icon(ic, "#ffffff" if fmt == "HTML" else "#e2e8f0", 15))
             b.clicked.connect(lambda _=False, f=fmt: self._export(f))
-            btn_row.addWidget(b)
-        ref_btn = QPushButton("Refresh")
+            btn_row.addWidget(b, stretch=1)
+        ref_btn = QPushButton(" Refresh")
         ref_btn.setObjectName("SecondaryButton")
+        ref_btn.setIcon(svg_icon("refresh", "#e2e8f0", 15))
         ref_btn.clicked.connect(self.refresh)
-        btn_row.addWidget(ref_btn)
+        btn_row.addWidget(ref_btn, stretch=1)
         lay.addLayout(btn_row)
 
         root.addWidget(card, stretch=1)
         self.refresh()
 
     def refresh(self) -> None:
+        self._records = []
+        if REPORTS_DIR.exists():
+            for p in sorted(REPORTS_DIR.glob("report_*.json"), key=lambda x: x.stat().st_mtime, reverse=True):
+                try:
+                    data = json.loads(p.read_text(encoding="utf-8"))
+                    self._records.append((p, data))
+                except Exception:  # noqa: BLE001
+                    continue
+
+        self._kpi_labels["total"].setText(str(len(self._records)))
+        self._kpi_labels["passed"].setText(str(sum(1 for _, d in self._records if d.get("status") == "PASS")))
+        self._kpi_labels["failed"].setText(
+            str(sum(1 for _, d in self._records if d.get("status") in ("FAIL", "ERROR")))
+        )
+        self._kpi_labels["incomplete"].setText(
+            str(sum(1 for _, d in self._records if d.get("status") == "INCOMPLETE"))
+        )
+        self._kpi_labels["blocked"].setText(str(sum(1 for _, d in self._records if d.get("status") == "BLOCKED")))
+        self._kpi_labels["cancelled"].setText(
+            str(sum(1 for _, d in self._records if d.get("status") == "CANCELLED"))
+        )
+        self._apply_filter(self.search_input.text())
+
+    def _apply_filter(self, query: str) -> None:
+        q = query.strip().lower()
         self._paths = []
         self.table.setRowCount(0)
-        if not REPORTS_DIR.exists():
-            return
-        for p in sorted(REPORTS_DIR.glob("report_*.json"), key=lambda x: x.stat().st_mtime, reverse=True):
-            try:
-                data = json.loads(p.read_text(encoding="utf-8"))
-            except Exception:  # noqa: BLE001
+        for p, data in self._records:
+            hay = f"{data.get('run_id', '')} {data.get('objective', '')}".lower()
+            if q and q not in hay:
                 continue
             self._paths.append(p)
             r = self.table.rowCount()
             self.table.insertRow(r)
+            self.table.setRowHeight(r, 36)
+            status_txt = str(data.get("status", ""))
+            healed = data.get("healed_steps", [])
+            healed_txt = "Yes" if healed else "No"
             self.table.setItem(r, 0, QTableWidgetItem(str(data.get("run_id", ""))))
             self.table.setItem(r, 1, QTableWidgetItem(str(data.get("mode", "ai"))))
-            self.table.setItem(r, 2, QTableWidgetItem(str(data.get("status", ""))))
+            self.table.setCellWidget(r, 2, make_status_pill(status_txt))
             self.table.setItem(r, 3, QTableWidgetItem(str(data.get("objective", ""))[:80]))
-            self.table.setItem(r, 4, QTableWidgetItem(str(data.get("healed_steps", []))))
+            self.table.setItem(r, 4, QTableWidgetItem(healed_txt))
             self.table.setItem(r, 5, QTableWidgetItem(f"{data.get('duration_seconds', 0)}s"))
 
     def _export(self, fmt: str) -> None:

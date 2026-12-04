@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -43,7 +43,15 @@ from demo_application.server import HMSDemoServer
 from services.projects.store import ProjectProfile, ProjectStore
 from services.recordings.service import RecordingService
 from services.test_cases.service import TestCaseService
-from ui.components.widgets import ApprovalDialog, InterventionDialog, make_card
+from ui.components.widgets import (
+    ApprovalDialog,
+    InterventionDialog,
+    make_card,
+    make_icon_input,
+    make_kpi_card,
+    make_page_header,
+)
+from ui.themes.icons import svg_icon
 
 
 class _RunSignals(QObject):
@@ -102,57 +110,67 @@ class AITestingScreen(QWidget):
         outer_layout.addWidget(scroll)
 
         root = QVBoxLayout(container)
-        root.setContentsMargins(20, 12, 20, 12)
-        root.setSpacing(8)
+        root.setContentsMargins(24, 16, 24, 16)
+        root.setSpacing(12)
 
-        header = QHBoxLayout()
-        title = QLabel("AI Testing Assistant")
-        title.setObjectName("PageTitle")
-        header.addWidget(title)
-        header.addStretch()
-        preset_btn = QPushButton("Load Local Preset")
-        preset_btn.setObjectName("SecondaryButton")
+        preset_btn = QPushButton(" Load Local Preset")
+        preset_btn.setObjectName("OutlinePurpleButton")
+        preset_btn.setIcon(svg_icon("file_text", "#ddd6fe", 15))
         preset_btn.clicked.connect(self._load_local_preset)
-        header.addWidget(preset_btn)
-        demo_btn = QPushButton("Load Local HMS Demo")
-        demo_btn.setObjectName("SecondaryButton")
-        demo_btn.clicked.connect(self._load_local_hms_demo)
-        header.addWidget(demo_btn)
-        root.addLayout(header)
 
-        # Row 1: Project + Environment cards (matches mockup)
+        demo_btn = QPushButton(" Load Local HMS Demo")
+        demo_btn.setObjectName("SecondaryButton")
+        demo_btn.setIcon(svg_icon("play", "#e2e8f0", 15))
+        demo_btn.clicked.connect(self._load_local_hms_demo)
+
+        root.addLayout(
+            make_page_header(
+                "AI Testing Assistant",
+                "Autonomous, recorded, and hybrid web test execution",
+                "robot",
+                right_widgets=[preset_btn, demo_btn],
+            )
+        )
+
+        # Unified Test Configuration card
+        cfg_card, cfg_lay = make_card("Test Configuration", icon_name="settings")
+
         pe_row = QHBoxLayout()
-        proj_card, proj_lay = make_card("Project")
+        pe_row.setSpacing(10)
         self.project_combo = QComboBox()
         self.project_combo.currentIndexChanged.connect(self._on_project_changed)
-        proj_lay.addWidget(self.project_combo)
-        pe_row.addWidget(proj_card)
-
-        env_card, env_lay = make_card("Environment")
         self.env_combo = QComboBox()
         self.env_combo.currentIndexChanged.connect(self._on_env_changed)
-        env_lay.addWidget(self.env_combo)
-        pe_row.addWidget(env_card)
-        root.addLayout(pe_row)
-
-        # Row 2: Application URL card
-        url_card, url_lay = make_card("Application URL")
         self.url_input = QLineEdit()
         self.url_input.setPlaceholderText("http://127.0.0.1:8000/login")
         self.url_input.textEdited.connect(lambda _t: setattr(self, "_url_dirty", True))
-        url_lay.addWidget(self.url_input)
-        root.addWidget(url_card)
 
-        # Row 3: What do you want to test? + Expected + Credentials/Options
-        prompt_card, prompt_lay = make_card("What do you want to test?")
+        for lbl_txt, w, ic, st in [
+            ("Project", self.project_combo, "projects", 1),
+            ("Environment", self.env_combo, "globe", 1),
+            ("Application URL", self.url_input, "globe", 2),
+        ]:
+            col = QVBoxLayout()
+            col.setSpacing(3)
+            lbl = QLabel(lbl_txt)
+            lbl.setObjectName("CardLabel")
+            col.addWidget(lbl)
+            col.addWidget(make_icon_input(w, ic))
+            pe_row.addLayout(col, stretch=st)
+        cfg_lay.addLayout(pe_row)
+
+        obj_lbl = QLabel("What do you want to test?")
+        obj_lbl.setObjectName("CardLabel")
+        cfg_lay.addWidget(obj_lbl)
         self.objective_input = QTextEdit()
-        self.objective_input.setMaximumHeight(50)
+        self.objective_input.setMaximumHeight(54)
         self.objective_input.setPlainText(
             "Log in with {{TEST_USERNAME}} and {{TEST_PASSWORD}} and verify Welcome to HMS Dashboard is visible."
         )
-        prompt_lay.addWidget(self.objective_input)
+        cfg_lay.addWidget(self.objective_input)
 
         opts_row = QHBoxLayout()
+        opts_row.setSpacing(8)
         self.expected_input = QLineEdit("Welcome to HMS Dashboard")
         self.expected_input.setPlaceholderText("Optional (leave blank for AI planning, or | separated)")
         self.user_input = QLineEdit()
@@ -163,17 +181,18 @@ class AITestingScreen(QWidget):
         self.headless_chk = QCheckBox("Headless")
         self.approval_chk = QCheckBox("Approve Sensitive")
         opts_row.addWidget(QLabel("Expected:"))
-        opts_row.addWidget(self.expected_input, stretch=2)
+        opts_row.addWidget(make_icon_input(self.expected_input, "check_circle"), stretch=2)
         opts_row.addWidget(QLabel("User:"))
-        opts_row.addWidget(self.user_input, stretch=1)
+        opts_row.addWidget(make_icon_input(self.user_input, "user"), stretch=1)
         opts_row.addWidget(QLabel("Pass:"))
-        opts_row.addWidget(self.pass_input, stretch=1)
+        opts_row.addWidget(make_icon_input(self.pass_input, "lock"), stretch=1)
         opts_row.addWidget(self.headless_chk)
         opts_row.addWidget(self.approval_chk)
-        prompt_lay.addLayout(opts_row)
+        cfg_lay.addLayout(opts_row)
 
         # Saved credentials (OS keyring) + optional reusable login session
         cred_row = QHBoxLayout()
+        cred_row.setSpacing(8)
         self.cred_combo = QComboBox()
         self.cred_combo.addItem("(use User/Pass fields above)", "")
         if self.cred_mgr is not None:
@@ -185,21 +204,23 @@ class AITestingScreen(QWidget):
         self.session_input = QLineEdit()
         self.session_input.setPlaceholderText("Optional session name (reuse login cookies between runs)")
         cred_row.addWidget(QLabel("Saved credential:"))
-        cred_row.addWidget(self.cred_combo, stretch=1)
+        cred_row.addWidget(make_icon_input(self.cred_combo, "key"), stretch=1)
         cred_row.addWidget(QLabel("Session:"))
-        cred_row.addWidget(self.session_input, stretch=1)
-        prompt_lay.addLayout(cred_row)
+        cred_row.addWidget(make_icon_input(self.session_input, "tag"), stretch=1)
+        cfg_lay.addLayout(cred_row)
 
         # Record & Replay controls row
         rr_row = QHBoxLayout()
+        rr_row.setSpacing(10)
         self.mode_combo = QComboBox()
         self.mode_combo.addItem("Auto (Replay if recorded)", "auto")
         self.mode_combo.addItem("AI only", "ai")
         self.mode_combo.addItem("Replay only", "replay")
         self.save_rec_chk = QCheckBox("Save as recording after PASS")
         self.save_rec_chk.setChecked(True)
-        self.record_btn = QPushButton("Record manually")
-        self.record_btn.setObjectName("SecondaryButton")
+        self.record_btn = QPushButton(" Record manually")
+        self.record_btn.setObjectName("OutlinePurpleButton")
+        self.record_btn.setIcon(svg_icon("record", "#f43f5e", 15))
         self.record_btn.clicked.connect(self._start_manual_record)
         self.rec_badge = QLabel("Recording: none")
         self.rec_badge.setObjectName("CardLabel")
@@ -208,26 +229,32 @@ class AITestingScreen(QWidget):
         rr_row.addWidget(self.save_rec_chk)
         rr_row.addWidget(self.record_btn)
         rr_row.addWidget(self.rec_badge, stretch=1)
-        prompt_lay.addLayout(rr_row)
-        root.addWidget(prompt_card)
+        cfg_lay.addLayout(rr_row)
+        root.addWidget(cfg_card)
 
-        # Row 4: Action buttons (Start AI Testing + Generate Plan + Pause + Stop)
+        # Action buttons (Start AI Testing + Generate Plan + Pause + Stop)
         btn_row = QHBoxLayout()
-        self.start_btn = QPushButton("Start AI Testing")
+        btn_row.setSpacing(10)
+        self.start_btn = QPushButton(" Start AI Testing")
         self.start_btn.setObjectName("PrimaryButton")
+        self.start_btn.setIcon(svg_icon("play", "#ffffff", 16))
+        self.start_btn.setIconSize(QSize(16, 16))
         self.start_btn.clicked.connect(self._start_testing)
 
-        self.plan_btn = QPushButton("Generate Plan")
-        self.plan_btn.setObjectName("SecondaryButton")
+        self.plan_btn = QPushButton(" Generate Plan")
+        self.plan_btn.setObjectName("OutlinePurpleButton")
+        self.plan_btn.setIcon(svg_icon("file_text", "#ddd6fe", 15))
         self.plan_btn.clicked.connect(self._preview_plan)
 
-        self.pause_btn = QPushButton("Pause")
+        self.pause_btn = QPushButton(" Pause")
         self.pause_btn.setObjectName("SecondaryButton")
+        self.pause_btn.setIcon(svg_icon("pause", "#e2e8f0", 15))
         self.pause_btn.setEnabled(False)
         self.pause_btn.clicked.connect(self._toggle_pause)
 
-        self.stop_btn = QPushButton("Stop")
+        self.stop_btn = QPushButton(" Stop")
         self.stop_btn.setObjectName("DangerButton")
+        self.stop_btn.setIcon(svg_icon("stop", "#fecdd3", 15))
         self.stop_btn.setEnabled(False)
         self.stop_btn.clicked.connect(self._stop_testing)
 
@@ -237,17 +264,18 @@ class AITestingScreen(QWidget):
         btn_row.addWidget(self.stop_btn, stretch=1)
         root.addLayout(btn_row)
 
-        # Row 5: LIVE EXECUTION timeline + Live Screenshot Viewer
+        # LIVE EXECUTION timeline + Live Screenshot Viewer
         split = QSplitter(Qt.Orientation.Horizontal)
-        split.setMinimumHeight(260)
-        exec_card, exec_lay = make_card("LIVE EXECUTION")
+        split.setMinimumHeight(250)
+        exec_card, exec_lay = make_card("Live Execution", icon_name="terminal")
         self.timeline_list = QListWidget()
         exec_lay.addWidget(self.timeline_list)
         self.live_status_lbl = QLabel("Ready")
+        self.live_status_lbl.setObjectName("MutedText")
         exec_lay.addWidget(self.live_status_lbl)
         split.addWidget(exec_card)
 
-        shot_card, shot_lay = make_card("LIVE SCREENSHOT & LOGS")
+        shot_card, shot_lay = make_card("Live Screenshot & Logs", icon_name="image")
         self.screenshot_lbl = QLabel("No screenshot yet")
         self.screenshot_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.screenshot_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
@@ -261,25 +289,15 @@ class AITestingScreen(QWidget):
         split.setSizes([520, 420])
         root.addWidget(split, stretch=1)
 
-        # Row 6: Bottom metric cards (Actions, Assertions, Duration)
+        # Bottom gradient-tinted metric cards (Actions, Assertions, Duration)
         kpi_row = QHBoxLayout()
-        a_card, a_lay = make_card("Actions")
-        self.actions_val = QLabel("0")
-        self.actions_val.setObjectName("MetricValue")
-        a_lay.addWidget(self.actions_val)
-        kpi_row.addWidget(a_card)
-
-        as_card, as_lay = make_card("Assertions")
-        self.assertions_val = QLabel("0/0")
-        self.assertions_val.setObjectName("MetricValue")
-        as_lay.addWidget(self.assertions_val)
-        kpi_row.addWidget(as_card)
-
-        d_card, d_lay = make_card("Duration")
-        self.duration_val = QLabel("0s")
-        self.duration_val.setObjectName("MetricValue")
-        d_lay.addWidget(self.duration_val)
-        kpi_row.addWidget(d_card)
+        kpi_row.setSpacing(12)
+        a_card, self.actions_val = make_kpi_card("Actions", "0", icon_name="ai_testing", variant="purple")
+        as_card, self.assertions_val = make_kpi_card("Assertions", "0/0", icon_name="check_circle", variant="green")
+        d_card, self.duration_val = make_kpi_card("Duration", "0s", icon_name="clock", variant="blue")
+        kpi_row.addWidget(a_card, stretch=1)
+        kpi_row.addWidget(as_card, stretch=1)
+        kpi_row.addWidget(d_card, stretch=1)
         root.addLayout(kpi_row)
 
         self.reload_projects()

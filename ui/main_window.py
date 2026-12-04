@@ -1,12 +1,14 @@
-"""Main PySide6 application window with sidebar navigation (matching user mockup)."""
+"""Main PySide6 application window with sidebar navigation matching the 10 reference screens."""
 
 from __future__ import annotations
 
 import sys
 
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QApplication,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -19,12 +21,14 @@ from PySide6.QtWidgets import (
 from config.settings import AppSettings
 from database.repositories.db import DatabaseManager
 from services.projects.store import ProjectStore
+from ui.components.widgets import SidebarWidget
 from ui.screens.ai_testing import AITestingScreen
 from ui.screens.dashboard import DashboardScreen
 from ui.screens.projects import ProjectsScreen
 from ui.screens.secondary import HistoryScreen, SafetyScreen
 from ui.screens.settings import SettingsScreen
 from ui.screens.test_management import ReportsScreen, TestCasesScreen, TestDataScreen, TestSuitesScreen
+from ui.themes.icons import svg_icon, svg_pixmap
 from ui.themes.styles import DARK_QSS, LIGHT_QSS
 
 
@@ -39,7 +43,7 @@ class MainWindow(QMainWindow):
         self.project_store = ProjectStore()
 
         self.setWindowTitle("RecordOnce AI — Autonomous Web Testing Platform")
-        self.resize(1280, 820)
+        self.resize(1320, 840)
 
         root_widget = QWidget()
         root_widget.setObjectName("RootWidget")
@@ -49,18 +53,43 @@ class MainWindow(QMainWindow):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
-        # Left sidebar
-        sidebar = QWidget()
-        sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(210)
+        # Left sidebar with subtle wave glow
+        sidebar = SidebarWidget()
+        sidebar.setFixedWidth(215)
         side_lay = QVBoxLayout(sidebar)
-        side_lay.setContentsMargins(12, 18, 12, 18)
-        side_lay.setSpacing(4)
+        side_lay.setContentsMargins(14, 18, 14, 18)
+        side_lay.setSpacing(5)
 
+        # Brand header (Robot icon + RecordOnce AI + subtitle)
+        brand_row = QHBoxLayout()
+        brand_row.setSpacing(10)
+        brand_row.setContentsMargins(4, 0, 4, 14)
+
+        robot_badge = QFrame()
+        robot_badge.setFixedSize(36, 36)
+        robot_badge.setStyleSheet(
+            "background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #7c3aed, stop:1 #4f46e5);"
+            "border-radius: 10px; border: none;"
+        )
+        rb_lay = QVBoxLayout(robot_badge)
+        rb_lay.setContentsMargins(0, 0, 0, 0)
+        rb_lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        rb_ic = QLabel()
+        rb_ic.setPixmap(svg_pixmap("robot", "#ffffff", 20))
+        rb_lay.addWidget(rb_ic)
+        brand_row.addWidget(robot_badge)
+
+        brand_text = QVBoxLayout()
+        brand_text.setSpacing(0)
         brand = QLabel("RecordOnce AI")
-        brand.setObjectName("PageTitle")
-        brand.setContentsMargins(8, 0, 8, 12)
-        side_lay.addWidget(brand)
+        brand.setObjectName("BrandTitle")
+        brand_sub = QLabel("Autonomous Web Testing")
+        brand_sub.setObjectName("BrandSubtitle")
+        brand_text.addWidget(brand)
+        brand_text.addWidget(brand_sub)
+        brand_row.addLayout(brand_text)
+        brand_row.addStretch()
+        side_lay.addLayout(brand_row)
 
         self.stack = QStackedWidget()
         self.dashboard = DashboardScreen(
@@ -81,26 +110,28 @@ class MainWindow(QMainWindow):
         self.settings_screen = SettingsScreen(self.settings, on_theme_change=self.apply_theme)
 
         screens = [
-            ("Dashboard", self.dashboard),
-            ("AI Testing", self.ai_testing),
-            ("Projects", self.projects),
-            ("Test Cases", self.test_cases),
-            ("Test Suites", self.test_suites),
-            ("Test Data", self.test_data),
-            ("History", self.history),
-            ("Reports", self.reports),
-            ("Safety", self.safety),
-            ("Settings", self.settings_screen),
+            ("Dashboard", "dashboard", self.dashboard),
+            ("AI Testing", "ai_testing", self.ai_testing),
+            ("Projects", "projects", self.projects),
+            ("Test Cases", "test_cases", self.test_cases),
+            ("Test Suites", "test_suites", self.test_suites),
+            ("Test Data", "test_data", self.test_data),
+            ("History", "history", self.history),
+            ("Reports", "reports", self.reports),
+            ("Safety", "safety", self.safety),
+            ("Settings", "settings", self.settings_screen),
         ]
 
-        self._nav_buttons: list[QPushButton] = []
-        for idx, (label, widget) in enumerate(screens):
+        self._nav_buttons: list[tuple[QPushButton, str]] = []
+        for idx, (label, icon_key, widget) in enumerate(screens):
             self.stack.addWidget(widget)
-            btn = QPushButton(label)
+            btn = QPushButton(f"  {label}")
             btn.setObjectName("NavButton")
+            btn.setIcon(svg_icon(icon_key, "#94a3b8", 17))
+            btn.setIconSize(QSize(17, 17))
             btn.clicked.connect(lambda _=False, i=idx: self.switch_to(i))
             side_lay.addWidget(btn)
-            self._nav_buttons.append(btn)
+            self._nav_buttons.append((btn, icon_key))
 
         side_lay.addStretch()
         outer.addWidget(sidebar)
@@ -111,8 +142,10 @@ class MainWindow(QMainWindow):
 
     def switch_to(self, index: int) -> None:
         self.stack.setCurrentIndex(index)
-        for idx, btn in enumerate(self._nav_buttons):
-            btn.setProperty("active", "true" if idx == index else "false")
+        for idx, (btn, icon_key) in enumerate(self._nav_buttons):
+            is_active = idx == index
+            btn.setProperty("active", "true" if is_active else "false")
+            btn.setIcon(svg_icon(icon_key, "#ffffff" if is_active else "#94a3b8", 17))
             btn.style().unpolish(btn)
             btn.style().polish(btn)
         if index == 1:
