@@ -12,9 +12,11 @@ from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDialog,
     QFileDialog,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -31,26 +33,136 @@ from PySide6.QtWidgets import (
 from config.settings import AppSettings, REPORTS_DIR
 from core.agent.orchestrator import AgentOrchestrator
 from core.credentials.manager import CredentialManager
-from core.models import ExecutionReport
+from core.models import ExecutionReport, Recording
+from core.recording.exporters import export_playwright_python, export_recording_json
 from database.repositories.db import DatabaseManager
 from reporting.exporters.exporter import ReportExporter
 from services.datasets.service import DatasetService
+from services.recordings.service import RecordingService
 from services.test_cases.service import TestCaseService
 from services.test_suites.service import TestSuiteService
 from ui.components.widgets import make_card
 
 
+class ViewStepsDialog(QDialog):
+    """View, edit/reorder/delete steps, and export a Recording as Playwright .py or JSON."""
+
+    def __init__(self, rec: Recording, rec_svc: RecordingService, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.rec = rec.model_copy(deep=True)
+        self.rec_svc = rec_svc
+        self.setWindowTitle(f"Recording v{rec.version} Steps ({rec.source})")
+        self.resize(780, 460)
+
+        lay = QVBoxLayout(self)
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["#", "Action", "Target Label", "Value (Placeholders)", "Wait"])
+        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        lay.addWidget(self.table)
+
+        btn_row = QHBoxLayout()
+        for label, cb in [
+            ("Move Up", self._move_up),
+            ("Move Down", self._move_down),
+            ("Edit Value", self._edit_value),
+            ("Delete Step", self._delete_step),
+            ("Export Playwright .py", self._export_py),
+            ("Export JSON", self._export_json),
+        ]:
+            b = QPushButton(label)
+            b.setObjectName("SecondaryButton")
+            b.clicked.connect(cb)
+            btn_row.addWidget(b)
+        save_b = QPushButton("Save Changes")
+        save_b.setObjectName("PrimaryButton")
+        save_b.clicked.connect(self._save)
+        btn_row.addWidget(save_b)
+        lay.addLayout(btn_row)
+        self._populate()
+
+    def _populate(self) -> None:
+        self.table.setRowCount(0)
+        for idx, s in enumerate(self.rec.steps):
+            s.index = idx + 1
+            r = self.table.rowCount()
+            self.table.insertRow(r)
+            target = (
+                s.element_fingerprint.get("accessible_name")
+                or s.element_fingerprint.get("label")
+                or s.element_fingerprint.get("text")
+                or (s.locators[0].value if s.locators else "")
+            )
+            self.table.setItem(r, 0, QTableWidgetItem(str(s.index)))
+            self.table.setItem(r, 1, QTableWidgetItem(s.action))
+            self.table.setItem(r, 2, QTableWidgetItem(str(target)))
+            self.table.setItem(r, 3, QTableWidgetItem(s.value))
+            self.table.setItem(r, 4, QTableWidgetItem(s.wait_after))
+
+    def _move_up(self) -> None:
+        r = self.table.currentRow()
+        if r > 0:
+            self.rec.steps[r - 1], self.rec.steps[r] = self.rec.steps[r], self.rec.steps[r - 1]
+            self._populate()
+            self.table.setCurrentCell(r - 1, 0)
+
+    def _move_down(self) -> None:
+        r = self.table.currentRow()
+        if 0 <= r < len(self.rec.steps) - 1:
+            self.rec.steps[r + 1], self.rec.steps[r] = self.rec.steps[r], self.rec.steps[r + 1]
+            self._populate()
+            self.table.setCurrentCell(r + 1, 0)
+
+    def _edit_value(self) -> None:
+        r = self.table.currentRow()
+        if not (0 <= r < len(self.rec.steps)):
+            return
+        cur = self.rec.steps[r].value
+        val, ok = QInputDialog.getText(self, "Edit Step Value", "Value or {{PLACEHOLDER}}:", text=cur)
+        if ok:
+            self.rec.steps[r].value = val
+            self._populate()
+
+    def _delete_step(self) -> None:
+        r = self.table.currentRow()
+        if 0 <= r < len(self.rec.steps):
+            self.rec.steps.pop(r)
+            self._populate()
+
+    def _save(self) -> None:
+        if self.rec.id is not None:
+            try:
+                self.rec_svc.update_recording(self.rec.id, self.rec)
+            except ValueError as exc:
+                QMessageBox.warning(self, "Rejected", str(exc))
+                return
+        self.accept()
+
+    def _export_py(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, "Export Playwright Python", "replay_test.py", "Python (*.py)")
+        if path:
+            Path(path).write_text(export_playwright_python(self.rec), encoding="utf-8")
+            QMessageBox.information(self, "Exported", f"Saved Playwright script to:\n{path}")
+
+    def _export_json(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, "Export Recording JSON", "recording.json", "JSON (*.json)")
+        if path:
+            Path(path).write_text(export_recording_json(self.rec), encoding="utf-8")
+            QMessageBox.information(self, "Exported", f"Saved Recording JSON to:\n{path}")
+
+
 class TestCasesScreen(QWidget):
-    """Create, edit, duplicate, delete, and load Test Cases into AI Testing."""
+    """Create, edit, duplicate, delete, and manage Recordings for Test Cases."""
 
     def __init__(
         self,
         db: DatabaseManager,
-        on_load_in_runner: Callable[[str, str, str], None] | None = None,
+        on_load_in_runner: Callable[[int, str, str, str], None] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.svc = TestCaseService(db)
+        self.rec_svc = RecordingService(db)
         self.on_load_in_runner = on_load_in_runner
         self._cases = []
 
@@ -64,8 +176,8 @@ class TestCasesScreen(QWidget):
 
         cols = QHBoxLayout()
         left_card, left_lay = make_card("Saved Test Cases")
-        self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(["ID", "Name", "Module", "Ver"])
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["ID", "Name", "Module", "Ver", "Recording"])
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.table.currentCellChanged.connect(self._on_select)
         left_lay.addWidget(self.table)
@@ -84,6 +196,18 @@ class TestCasesScreen(QWidget):
         btn_row.addWidget(del_btn)
         btn_row.addWidget(run_btn)
         left_lay.addLayout(btn_row)
+
+        rec_row = QHBoxLayout()
+        for lbl, cb in [
+            ("View Steps", self._view_steps),
+            ("Delete Recording", self._delete_recording),
+            ("Activate Version", self._activate_version),
+        ]:
+            b = QPushButton(lbl)
+            b.setObjectName("SecondaryButton")
+            b.clicked.connect(cb)
+            rec_row.addWidget(b)
+        left_lay.addLayout(rec_row)
         cols.addWidget(left_card, stretch=1)
 
         right_card, right_lay = make_card("Create / Edit Test Case")
@@ -132,6 +256,9 @@ class TestCasesScreen(QWidget):
             self.table.setItem(r, 1, QTableWidgetItem(tc.name))
             self.table.setItem(r, 2, QTableWidgetItem(tc.module))
             self.table.setItem(r, 3, QTableWidgetItem(f"v{tc.version}"))
+            rec = self.rec_svc.get_active(tc.id)
+            rec_txt = "none" if rec is None else (f"v{rec.version} (needs update)" if rec.needs_update else f"v{rec.version}")
+            self.table.setItem(r, 4, QTableWidgetItem(rec_txt))
 
     def _on_select(self, row: int, *_: int) -> None:
         if 0 <= row < len(self._cases):
@@ -189,7 +316,42 @@ class TestCasesScreen(QWidget):
         row = self.table.currentRow()
         if 0 <= row < len(self._cases) and self.on_load_in_runner:
             tc = self._cases[row]
-            self.on_load_in_runner(tc.url, tc.instruction, tc.expected_results)
+            self.on_load_in_runner(tc.id, tc.url, tc.instruction, tc.expected_results)
+
+    def _view_steps(self) -> None:
+        row = self.table.currentRow()
+        if not (0 <= row < len(self._cases)):
+            return
+        rec = self.rec_svc.get_active(self._cases[row].id)
+        if rec is None:
+            QMessageBox.information(self, "No Recording", "This test case has no active recording yet.")
+            return
+        ViewStepsDialog(rec, self.rec_svc, self).exec()
+        self.refresh()
+
+    def _delete_recording(self) -> None:
+        row = self.table.currentRow()
+        if not (0 <= row < len(self._cases)):
+            return
+        rec = self.rec_svc.get_active(self._cases[row].id)
+        if rec and rec.id is not None:
+            self.rec_svc.delete(rec.id)
+            self.refresh()
+
+    def _activate_version(self) -> None:
+        row = self.table.currentRow()
+        if not (0 <= row < len(self._cases)):
+            return
+        versions = self.rec_svc.list(self._cases[row].id)
+        if not versions:
+            QMessageBox.information(self, "No Versions", "No recordings found for this test case.")
+            return
+        items = [f"id={r.id} v{r.version} ({r.source}){' [active]' if act else ''}" for r, act in versions]
+        choice, ok = QInputDialog.getItem(self, "Activate Recording Version", "Version:", items, 0, False)
+        if ok and choice:
+            rec_id = int(choice.split()[0].split("=")[1])
+            self.rec_svc.activate(rec_id)
+            self.refresh()
 
 
 class _SuiteSignals(QObject):
@@ -256,6 +418,8 @@ class TestSuitesScreen(QWidget):
         left_lay.addWidget(self.run_hosts)
         left_lay.addWidget(self.run_headless)
         run_row = QHBoxLayout()
+        self.run_mode_combo = QComboBox()
+        self.run_mode_combo.addItems(["auto", "ai", "replay"])
         self.run_btn = QPushButton("Run Suite")
         self.run_btn.setObjectName("PrimaryButton")
         self.run_btn.clicked.connect(self._run_suite)
@@ -263,7 +427,8 @@ class TestSuitesScreen(QWidget):
         self.stop_btn.setObjectName("DangerButton")
         self.stop_btn.setEnabled(False)
         self.stop_btn.clicked.connect(self._stop_suite)
-        run_row.addWidget(self.run_btn, stretch=3)
+        run_row.addWidget(self.run_mode_combo, stretch=1)
+        run_row.addWidget(self.run_btn, stretch=2)
         run_row.addWidget(self.stop_btn, stretch=1)
         left_lay.addLayout(run_row)
         self.run_log = QTextEdit()
@@ -350,6 +515,8 @@ class TestSuitesScreen(QWidget):
         self.run_btn.setEnabled(False)
         self.stop_btn.setEnabled(True)
 
+        suite_mode = self.run_mode_combo.currentText()
+
         def worker() -> None:
             try:
                 orch = AgentOrchestrator(settings=run_settings)
@@ -360,8 +527,9 @@ class TestSuitesScreen(QWidget):
                     secrets=secrets,
                     dataset_rows=rows,
                     stop_event=self._stop_event,
+                    mode=suite_mode,  # type: ignore[arg-type]
                     on_case_done=lambda tc, rep: self._signals.case_done.emit(
-                        f"{tc.name}: {rep.status.value} - {rep.summary}"
+                        f"{tc.name} [{rep.mode}]: {rep.status.value} - {rep.summary}"
                     ),
                 )
                 passed = sum(1 for r in reports if r.status.value == "PASS")
@@ -494,9 +662,9 @@ class ReportsScreen(QWidget):
         root.addWidget(title)
 
         card, lay = make_card("Available Execution Reports")
-        self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(["Run ID", "Status", "Objective", "Duration"])
-        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.table = QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(["Run ID", "Mode", "Status", "Objective", "Healed", "Duration"])
+        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         lay.addWidget(self.table)
 
         btn_row = QHBoxLayout()
@@ -528,9 +696,11 @@ class ReportsScreen(QWidget):
             r = self.table.rowCount()
             self.table.insertRow(r)
             self.table.setItem(r, 0, QTableWidgetItem(str(data.get("run_id", ""))))
-            self.table.setItem(r, 1, QTableWidgetItem(str(data.get("status", ""))))
-            self.table.setItem(r, 2, QTableWidgetItem(str(data.get("objective", ""))[:80]))
-            self.table.setItem(r, 3, QTableWidgetItem(f"{data.get('duration_seconds', 0)}s"))
+            self.table.setItem(r, 1, QTableWidgetItem(str(data.get("mode", "ai"))))
+            self.table.setItem(r, 2, QTableWidgetItem(str(data.get("status", ""))))
+            self.table.setItem(r, 3, QTableWidgetItem(str(data.get("objective", ""))[:80]))
+            self.table.setItem(r, 4, QTableWidgetItem(str(data.get("healed_steps", []))))
+            self.table.setItem(r, 5, QTableWidgetItem(f"{data.get('duration_seconds', 0)}s"))
 
     def _export(self, fmt: str) -> None:
         row = self.table.currentRow()

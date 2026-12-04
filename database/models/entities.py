@@ -111,6 +111,18 @@ class SuiteTestCaseRow(Base):
     order_index: Mapped[int] = mapped_column(Integer, default=0)
 
 
+class RecordingRow(Base):
+    __tablename__ = "recordings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    test_case_id: Mapped[int] = mapped_column(ForeignKey("test_cases.id", ondelete="CASCADE"), index=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    source: Mapped[str] = mapped_column(String(20), default="ai")
+    json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
 class ExecutionRunRow(Base):
     __tablename__ = "execution_runs"
 
@@ -120,6 +132,10 @@ class ExecutionRunRow(Base):
     environment_name: Mapped[str] = mapped_column(String(60), default="Local")
     test_case_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     suite_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    mode: Mapped[str] = mapped_column(String(20), default="ai")
+    recording_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    healed_steps_json: Mapped[str] = mapped_column(Text, default="[]")
+    replay_notes_json: Mapped[str] = mapped_column(Text, default="[]")
     objective: Mapped[str] = mapped_column(Text)
     url: Mapped[str] = mapped_column(String(500))
     status: Mapped[str] = mapped_column(String(40), index=True)

@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import threading
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 from core.agent.orchestrator import AgentOrchestrator
+from core.agent.runner import run_test_case
 from core.models import ExecutionReport, ExecutionStatus
 from database.models.entities import SuiteTestCaseRow, TestCaseRow, TestSuiteRow
 from database.repositories.db import DatabaseManager
-from services.datasets.service import DatasetService
 
 
 class TestSuiteService:
@@ -71,13 +71,9 @@ class TestSuiteService:
         stop_event: threading.Event | None = None,
         project_name: str = "Hospital Management",
         environment_name: str = "Local",
+        mode: Literal["auto", "ai", "replay"] = "auto",
     ) -> list[ExecutionReport]:
-        """Run every case of a suite sequentially.
-
-        With `dataset_rows`, each case runs once per row; {{column}}, {{TIMESTAMP}} and
-        {{UNIQUE_ID}} placeholders in url / instruction / expected results are rendered per row.
-        {{TEST_USERNAME}} / {{TEST_PASSWORD}} are NOT touched here (they come from `secrets`).
-        """
+        """Run every case of a suite sequentially in 'auto', 'ai', or 'replay' mode."""
         with self.db.session() as db:
             suite = db.get(TestSuiteRow, suite_id)
             if suite is None:
@@ -91,15 +87,15 @@ class TestSuiteService:
             for row in rows:
                 if stop_event is not None and stop_event.is_set():
                     return reports
-                render = (lambda t: DatasetService.render_template(t, row)) if row is not None else (lambda t: t)
-                target_url = render(tc.url or default_url)
-                instruction = render(tc.instruction)
-                expected = [e.strip() for e in render(tc.expected_results).split("|") if e.strip()]
-                rep = orchestrator.run(
-                    url=target_url,
-                    objective=instruction,
-                    expected_results=expected,
+                rep = run_test_case(
+                    tc,
+                    mode=mode,
+                    db=self.db,
+                    settings=orchestrator.settings,
+                    orchestrator=orchestrator,
+                    url_override=tc.url or default_url,
                     secrets=secrets,
+                    dataset_row=row,
                     stop_event=stop_event,
                 )
                 self.db.save_execution_report(

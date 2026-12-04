@@ -130,11 +130,8 @@ class MainWindow(QMainWindow):
         elif index == 7:
             self.reports.refresh()
 
-    def _load_case_in_runner(self, url: str, instruction: str, expected: str) -> None:
-        if url:
-            self.ai_testing.url_input.setText(url)
-        self.ai_testing.objective_input.setPlainText(instruction)
-        self.ai_testing.expected_input.setText(expected)
+    def _load_case_in_runner(self, test_case_id: int, url: str, instruction: str, expected: str) -> None:
+        self.ai_testing.load_test_case(test_case_id, url, instruction, expected)
         self.switch_to(1)
 
     def _on_projects_changed(self) -> None:

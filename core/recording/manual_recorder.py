@@ -1,0 +1,255 @@
+"""Manual browser recorder using Playwright init script + expose_binding (Section 5b)."""
+
+from __future__ import annotations
+
+from typing import Any, Callable
+
+from config.settings import AppSettings
+from core.browser.engine import BrowserEngine
+from core.models import (
+    AssertionSpec,
+    AssertionType,
+    Goal,
+    ObservedElement,
+    Recording,
+)
+from core.observation.dom_observer import _build_candidate_locators
+from core.recording.builder import RecordingBuilder
+from core.safety.policy import SafetyPolicyEngine
+
+
+_RECORDER_INIT_SCRIPT = """
+(() => {
+  if (window.__recordOnceInstalled) return;
+  window.__recordOnceInstalled = true;
+
+  function cssPath(el) {
+    const parts = [];
+    let cur = el;
+    while (cur && cur.nodeType === 1 && cur.tagName.toLowerCase() !== 'html') {
+      if (cur.id && /^[a-zA-Z_][\\w-]*$/.test(cur.id)) {
+        parts.unshift('#' + cur.id);
+        break;
+      }
+      let idx = 1;
+      let sib = cur.previousElementSibling;
+      while (sib) {
+        if (sib.tagName === cur.tagName) idx++;
+        sib = sib.previousElementSibling;
+      }
+      parts.unshift(cur.tagName.toLowerCase() + ':nth-of-type(' + idx + ')');
+      cur = cur.parentElement;
+    }
+    return parts.join(' > ');
+  }
+
+  function extractElementInfo(rawEl) {
+    let el = rawEl;
+    if (!el || !el.tagName) return null;
+    if (el.closest('[data-recordonce-overlay="true"]')) return null;
+    let tag = el.tagName.toLowerCase();
+    if (!['a','button','input','select','textarea','label'].includes(tag)) {
+      const clickable = el.closest('a,button,label,[role="button"],[role="link"],[role="switch"]');
+      if (clickable) { el = clickable; tag = el.tagName.toLowerCase(); }
+    }
+    const inputType = (el.getAttribute('type') || '').toLowerCase();
+    let label = '';
+    if (el.id) {
+      const lbl = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+      if (lbl) label = lbl.innerText.trim();
+    }
+    if (!label && el.closest('label')) label = el.closest('label').innerText.trim();
+    const ariaLabel = el.getAttribute('aria-label') || '';
+    const text = (el.innerText || '').trim().slice(0, 120);
+    const placeholder = el.getAttribute('placeholder') || '';
+    const role = el.getAttribute('role') || (tag === 'button' ? 'button' : (tag === 'a' ? 'link' : ''));
+    const attrs = {};
+    for (const k of ['id', 'name', 'data-testid', 'data-action', 'href', 'type', 'class']) {
+      const v = el.getAttribute(k);
+      if (v) attrs[k] = v.slice(0, 120);
+    }
+    return {
+      tag,
+      role,
+      accessible_name: (ariaLabel || label || text || placeholder).slice(0, 120),
+      label: label.slice(0, 80),
+      placeholder: placeholder.slice(0, 80),
+      input_type: inputType,
+      text,
+      attributes: attrs,
+      css_path: cssPath(el)
+    };
+  }
+
+  function emit(action, el, value) {
+    if (typeof window.__recordOnceEvent !== 'function') return;
+    const info = el ? extractElementInfo(el) : null;
+    if (el && !info) return;
+    window.__recordOnceEvent({
+      action,
+      element: info,
+      value: String(value || ''),
+      url: window.location.href
+    });
+  }
+
+  document.addEventListener('click', (ev) => {
+    const el = ev.target;
+    if (!el) return;
+    const tag = el.tagName ? el.tagName.toLowerCase() : '';
+    const t = (el.getAttribute && (el.getAttribute('type') || '')).toLowerCase();
+    if (tag === 'input' && (t === 'checkbox' || t === 'radio')) return;
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    emit('click', el, '');
+  }, true);
+
+  document.addEventListener('input', (ev) => {
+    const el = ev.target;
+    if (!el || !el.tagName) return;
+    const tag = el.tagName.toLowerCase();
+    const t = (el.getAttribute('type') || '').toLowerCase();
+    if (tag === 'input' && (t === 'checkbox' || t === 'radio')) return;
+    if (tag === 'select') return;
+    const val = t === 'password' ? '{{TEST_PASSWORD}}' : (el.value || '');
+    emit('fill', el, val);
+  }, true);
+
+  document.addEventListener('change', (ev) => {
+    const el = ev.target;
+    if (!el || !el.tagName) return;
+    const tag = el.tagName.toLowerCase();
+    const t = (el.getAttribute('type') || '').toLowerCase();
+    if (tag === 'select') {
+      emit('select_option', el, el.value || '');
+    } else if (tag === 'input' && (t === 'checkbox' || t === 'radio')) {
+      emit(el.checked ? 'check' : 'uncheck', el, '');
+    }
+  }, true);
+
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' || ev.key === 'Tab' || ev.key === 'Escape') {
+      emit('press_key', null, ev.key);
+    }
+  }, true);
+})();
+"""
+
+
+class ManualRecorder:
+    """Records manual browser interactions into a secret-free Recording."""
+
+    def __init__(
+        self,
+        settings: AppSettings | None = None,
+        on_step: Callable[[int], None] | None = None,
+    ) -> None:
+        self.settings = settings or AppSettings()
+        self.on_step = on_step
+        self.safety = SafetyPolicyEngine(self.settings.execution)
+        self.browser: BrowserEngine | None = None
+        self.builder: RecordingBuilder | None = None
+        self.paused = False
+        self.blocked_navigations: list[str] = []
+        self._last_url = ""
+
+    @property
+    def step_count(self) -> int:
+        return len(self.builder._steps) if self.builder is not None else 0
+
+    def start(self, url: str) -> None:
+        self.safety.pin_target(url)
+        decision = self.safety.validate_url(url)
+        if not decision.allowed:
+            raise ValueError(f"BLOCKED: {decision.reason}")
+
+        self.builder = RecordingBuilder(base_url=url, source="manual")
+        self.browser = BrowserEngine(
+            config=self.settings.execution,
+            request_validator=lambda req_url, method, is_nav: self._validate_req(req_url, method, is_nav),
+        )
+        self.browser.start()
+        assert self.browser._context is not None
+        self.browser._context.add_init_script(_RECORDER_INIT_SCRIPT)
+        self.browser.page.expose_binding("__recordOnceEvent", self._on_js_event)
+        self.browser.navigate(url)
+        self._last_url = self.browser.page.url
+
+    def _validate_req(self, req_url: str, method: str, is_nav: bool) -> bool:
+        dec = self.safety.validate_network_request(req_url, method, is_nav)
+        if not dec.allowed and is_nav:
+            self.blocked_navigations.append(req_url)
+        return dec.allowed
+
+    def _on_js_event(self, _source: Any, payload: dict[str, Any]) -> None:
+        if self.paused or self.builder is None:
+            return
+        action = str(payload.get("action", ""))
+        raw_el = payload.get("element")
+        val = str(payload.get("value", ""))
+        cur_url = str(payload.get("url", self._last_url))
+
+        obs_el: ObservedElement | None = None
+        if isinstance(raw_el, dict):
+            obs_el = ObservedElement(
+                ref="m1",
+                tag=raw_el.get("tag", ""),
+                role=raw_el.get("role", ""),
+                accessible_name=raw_el.get("accessible_name", ""),
+                label=raw_el.get("label", ""),
+                placeholder=raw_el.get("placeholder", ""),
+                input_type=raw_el.get("input_type", ""),
+                text=raw_el.get("text", ""),
+                attributes=raw_el.get("attributes", {}),
+                candidate_locators=_build_candidate_locators(raw_el),
+            )
+            if obs_el.input_type == "password":
+                val = "{{TEST_PASSWORD}}"
+
+        self.builder.record_step(
+            action=action,
+            element=obs_el,
+            value=val,
+            url_before=self._last_url,
+            url_after=cur_url,
+        )
+        self._last_url = cur_url
+        if self.on_step:
+            self.on_step(self.step_count)
+
+    def pause(self) -> None:
+        self.paused = True
+
+    def resume(self) -> None:
+        self.paused = False
+
+    def poll(self, timeout_ms: int = 100) -> None:
+        """Pump Playwright events while waiting for user interaction."""
+        if self.browser is not None and self.browser._page is not None:
+            self.browser.page.wait_for_timeout(timeout_ms)
+
+    def stop(
+        self,
+        expected_results: list[str] | None = None,
+        test_case_id: int | None = None,
+    ) -> Recording:
+        try:
+            goals = [
+                Goal(
+                    goal_id=f"G{i}",
+                    description=f"Verify {exp}",
+                    expected_result=exp,
+                    assertion=AssertionSpec(
+                        assertion_id=f"A{i}",
+                        assertion_type=AssertionType.TEXT_CONTAINS,
+                        expected_value=exp,
+                    ),
+                )
+                for i, exp in enumerate(expected_results or [], start=1)
+                if exp.strip()
+            ]
+            assert self.builder is not None
+            return self.builder.finalize(goals=goals, test_case_id=test_case_id)
+        finally:
+            if self.browser is not None:
+                self.browser.close()
+                self.browser = None

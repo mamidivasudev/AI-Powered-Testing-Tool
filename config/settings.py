@@ -43,7 +43,7 @@ class OllamaConfig(BaseModel):
 
     base_url: str = Field(
         default_factory=lambda: os.getenv(
-            "RECORDONCE_OLLAMA_URL", "http://localhost:11434"
+            "RECORDONCE_OLLAMA_URL", "http://10.10.10.66:8085/"
         )
     )
     text_model: str = Field(
@@ -98,6 +98,11 @@ class ExecutionConfig(BaseModel):
     # Save a Playwright trace (zip) for runs that do not PASS.
     record_trace: bool = True
     max_consecutive_failures: int = 5
+    # Record & Replay settings
+    replay_step_timeout_sec: float = 8.0
+    allow_ai_fallback: bool = True
+    heal_min_confidence: float = 0.8
+    auto_save_recording_on_pass: bool = True
 
 
 class AppSettings(BaseModel):

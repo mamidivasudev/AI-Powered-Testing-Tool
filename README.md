@@ -11,6 +11,14 @@ and **deterministic assertions** (not the model) decide PASS / FAIL.
 4. Run `start.bat` and click **Start AI Testing**.
 
 CLI: `python app.py --cli --demo --headless` (flags override `.env`; unset flags use `.env`).
+Record & Replay CLI: `--mode auto|ai|replay`, `--record-url <url>`, `--recording <id>`.
+
+## Record and Replay Modes
+* **Auto (`--mode auto`, default)**: Replays the active recording for a test case if one exists; otherwise runs AI mode and saves a recording on `PASS`.
+* **AI only (`--mode ai`)**: Runs Ollama + Playwright and captures successful state-changing steps (`RecordingBuilder`).
+* **Replay only (`--mode replay`)**: Replays saved steps without calling Ollama. If a locator breaks, deterministic `SelfHealer` runs first; if `allow_ai_fallback=True`, `AgentOrchestrator` can take over (`hybrid` mode) and save a new recording version on `PASS`.
+* **Manual recording**: Click **Record manually** in the UI (or `--record-url`) to record browser interactions directly.
+* **Security**: Passwords (`type="password"`) and resolved `{{SECRET}}` / dataset values are NEVER stored in recordings or exported Playwright `.py` scripts (`os.environ[...]`). Replays enforce the exact same `SafetyPolicyEngine` rules as AI runs.
 
 Optional extras (LangGraph experiment): `pip install -r requirements-advanced.txt`.
 Tests: `python -m pytest` (or just `pytest`; `pytest.ini` sets the path). Tests use a temporary storage folder.

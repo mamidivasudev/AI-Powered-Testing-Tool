@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json as _json
 from pathlib import Path
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
@@ -74,6 +75,10 @@ class DatabaseManager:
                     environment_name=environment_name,
                     test_case_id=test_case_id,
                     suite_id=suite_id,
+                    mode=report.mode,
+                    recording_id=report.recording_id,
+                    healed_steps_json=_json.dumps(report.healed_steps),
+                    replay_notes_json=_json.dumps(report.replay_notes),
                     objective=report.objective,
                     url=report.url,
                     status=report.status.value,

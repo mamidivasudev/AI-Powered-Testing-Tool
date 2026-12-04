@@ -39,9 +39,9 @@ class HistoryScreen(QWidget):
         refresh_btn.clicked.connect(self.refresh_data)
         root.addWidget(refresh_btn)
 
-        self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(["Run ID", "Status", "URL", "Duration", "Summary"])
-        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        self.table = QTableWidget(0, 7)
+        self.table.setHorizontalHeaderLabels(["Run ID", "Mode", "Status", "URL", "Healed", "Duration", "Summary"])
+        self.table.horizontalHeader().setSectionResizeMode(6, QHeaderView.ResizeMode.Stretch)
         self.table.currentCellChanged.connect(self._on_select)
         root.addWidget(self.table, stretch=1)
 
@@ -67,10 +67,12 @@ class HistoryScreen(QWidget):
             row = self.table.rowCount()
             self.table.insertRow(row)
             self.table.setItem(row, 0, QTableWidgetItem(str(data.get("run_id", ""))))
-            self.table.setItem(row, 1, QTableWidgetItem(str(data.get("status", ""))))
-            self.table.setItem(row, 2, QTableWidgetItem(str(data.get("url", ""))))
-            self.table.setItem(row, 3, QTableWidgetItem(f"{data.get('duration_seconds', 0)}s"))
-            self.table.setItem(row, 4, QTableWidgetItem(str(data.get("summary", ""))))
+            self.table.setItem(row, 1, QTableWidgetItem(str(data.get("mode", "ai"))))
+            self.table.setItem(row, 2, QTableWidgetItem(str(data.get("status", ""))))
+            self.table.setItem(row, 3, QTableWidgetItem(str(data.get("url", ""))))
+            self.table.setItem(row, 4, QTableWidgetItem(str(data.get("healed_steps", []))))
+            self.table.setItem(row, 5, QTableWidgetItem(f"{data.get('duration_seconds', 0)}s"))
+            self.table.setItem(row, 6, QTableWidgetItem(str(data.get("summary", ""))))
 
     def _on_select(self, row: int, *_: int) -> None:
         if 0 <= row < len(self._paths):

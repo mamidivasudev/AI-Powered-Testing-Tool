@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 
@@ -173,6 +173,67 @@ class ApprovalRequest(BaseModel):
     affected_record: str = ""
 
 
+class RecordedLocator(BaseModel):
+    """Ranked locator candidate for deterministic replay."""
+
+    strategy: Literal["testid", "role", "id", "name", "placeholder", "label", "text", "css"]
+    value: str
+    role: str = ""
+    name: str = ""
+
+
+class RecordedStep(BaseModel):
+    """Single recorded browser step with element fingerprint and secret-safe value."""
+
+    index: int
+    action: Literal[
+        "navigate",
+        "click",
+        "fill",
+        "select_option",
+        "check",
+        "uncheck",
+        "press_key",
+        "hover",
+        "wait_for_text",
+        "switch_frame",
+    ]
+    locators: list[RecordedLocator] = Field(default_factory=list)
+    value: str = ""
+    url_before: str = ""
+    url_after: str = ""
+    element_fingerprint: dict[str, Any] = Field(default_factory=dict)
+    wait_after: Literal["none", "load", "network_idle", "url_change", "text"] = "load"
+    wait_text: str = ""
+    sensitive: bool = False
+    source: Literal["ai", "manual"] = "ai"
+
+
+class RecordingStats(BaseModel):
+    """Replay execution statistics for a Recording."""
+
+    success_count: int = 0
+    failure_count: int = 0
+    last_replay_status: str = ""
+    last_replay_at: str = ""
+
+
+class Recording(BaseModel):
+    """Versioned, secret-free recording of steps and assertions."""
+
+    id: int | None = None
+    test_case_id: int | None = None
+    version: int = 1
+    created_at: str = Field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
+    source: Literal["ai", "manual"] = "ai"
+    base_url: str = ""
+    steps: list[RecordedStep] = Field(default_factory=list)
+    assertions: list[AssertionSpec] = Field(default_factory=list)
+    placeholders: list[str] = Field(default_factory=list)
+    needs_update: bool = False
+    stats: RecordingStats = Field(default_factory=RecordingStats)
+
+
 class ExecutionStepRecord(BaseModel):
     """Single step in the execution audit trail."""
 
@@ -182,6 +243,7 @@ class ExecutionStepRecord(BaseModel):
     arguments: dict[str, Any] = Field(default_factory=dict)
     result_summary: str
     status: str
+    source: Literal["ai", "replay", "healed", "manual"] = "ai"
     url: str = ""
     timestamp: str = Field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
 
@@ -193,6 +255,12 @@ class ExecutionReport(BaseModel):
     objective: str
     url: str
     status: ExecutionStatus
+    mode: Literal["ai", "replay", "hybrid"] = "ai"
+    recording_id: int | None = None
+    recording: Recording | None = None
+    replay_status: str = ""
+    replay_notes: list[str] = Field(default_factory=list)
+    healed_steps: list[int] = Field(default_factory=list)
     started_at: str
     ended_at: str = ""
     duration_seconds: float = 0.0

@@ -44,6 +44,7 @@ from core.models import (
 from core.observation.challenge_detector import ChallengeDetector
 from core.observation.dom_observer import DOMObserver
 from core.planner.planner import TestPlanner
+from core.recording.builder import RecordingBuilder
 from core.safety.policy import SafetyPolicyEngine
 from core.tools.registry import ToolRegistry, tool_call_json_schema
 
@@ -252,6 +253,10 @@ class AgentOrchestrator:
         intervention_timeout_sec: int = 120,
         session_name: str | None = None,
         event_callback: Callable[[dict[str, Any]], None] | None = None,
+        dataset_row: dict[str, Any] | None = None,
+        test_case_id: int | None = None,
+        initial_browser: BrowserEngine | None = None,
+        prior_history: list[dict[str, Any]] | None = None,
     ) -> ExecutionReport:
         run_id = uuid4().hex[:12]
         started_at = datetime.now().isoformat(timespec="seconds")
@@ -295,8 +300,13 @@ class AgentOrchestrator:
         assertion_outcomes: list[AssertionOutcome] = []
         screenshots: list[str] = []
         ai_requests = 0
-        history: list[dict[str, Any]] = []
-        browser: BrowserEngine | None = None
+        history: list[dict[str, Any]] = list(prior_history or [])
+        rec_builder = RecordingBuilder(
+            base_url=url, source="ai", secrets=secrets, dataset_row=dataset_row
+        )
+        draft_recording = None
+        browser: BrowserEngine | None = initial_browser
+        owns_browser = initial_browser is None
         final: dict[str, Any] = {"status": None}
 
         def build_report(status: ExecutionStatus, summary: str) -> ExecutionReport:
@@ -313,6 +323,8 @@ class AgentOrchestrator:
                 objective=active_plan.objective,
                 url=url,
                 status=status,
+                mode="ai",
+                recording=draft_recording,
                 started_at=started_at,
                 ended_at=datetime.now().isoformat(timespec="seconds"),
                 duration_seconds=round(loop_detector.elapsed_seconds(), 2),
@@ -347,28 +359,32 @@ class AgentOrchestrator:
             self._log(f"BLOCKED: {url_check.reason}", secrets)
             return build_report(ExecutionStatus.BLOCKED, url_check.reason)
 
-        browser = BrowserEngine(
-            config=self.settings.execution,
-            request_validator=lambda req_url, method, is_nav: safety.validate_network_request(
-                req_url, method, is_nav
-            ).allowed,
-            storage_state_path=storage_state_path,
-        )
+        if browser is None:
+            browser = BrowserEngine(
+                config=self.settings.execution,
+                request_validator=lambda req_url, method, is_nav: safety.validate_network_request(
+                    req_url, method, is_nav
+                ).allowed,
+                storage_state_path=storage_state_path,
+            )
 
         def pass_report(summary: str) -> ExecutionReport:
+            nonlocal draft_recording
             if session_store and session_name and browser is not None and browser._context is not None:
                 session_store.save_context_state(browser._context, session_name)
+            draft_recording = rec_builder.finalize(tracker.goals, test_case_id=test_case_id)
             shot = browser.screenshot(SCREENSHOTS_DIR / f"{run_id}_pass.png") if browser else ""
             if shot:
                 screenshots.append(shot)
             return build_report(ExecutionStatus.PASS, summary)
 
         try:
-            browser.start()
-            self._log(f"Browser started. Navigating to {url}", secrets)
-            emit({"type": "timeline", "text": "Browser launched", "status": "done"})
-            browser.navigate(url)
-            emit({"type": "timeline", "text": f"Opened {url}", "status": "done"})
+            if owns_browser:
+                browser.start()
+                self._log(f"Browser started. Navigating to {url}", secrets)
+                emit({"type": "timeline", "text": "Browser launched", "status": "done"})
+                browser.navigate(url)
+                emit({"type": "timeline", "text": f"Opened {url}", "status": "done"})
 
             action_performed = False
             ai_error_streak = 0
@@ -550,6 +566,25 @@ class AgentOrchestrator:
                 if result.success:
                     consecutive_failures = 0
                     visual_hint = ""
+                    target_el = None
+                    if ref := arguments.get("element_ref"):
+                        target_el = next((e for e in observation.elements if e.ref == ref), None)
+                    step_val = str(
+                        arguments.get("value")
+                        or arguments.get("url")
+                        or arguments.get("key")
+                        or arguments.get("text")
+                        or arguments.get("target")
+                        or ""
+                    )
+                    rec_builder.record_step(
+                        action=tool_name,
+                        element=target_el,
+                        value=step_val,
+                        url_before=observation.url,
+                        url_after=browser.page.url,
+                        sensitive=bool(result.data.get("sensitive", False)),
+                    )
                 elif not result.blocked and not is_verify:
                     consecutive_failures += 1
                     if hint := self._self_heal_hint(arguments, observation, browser):
@@ -695,5 +730,6 @@ class AgentOrchestrator:
             self._log(f"ERROR: {exc}", secrets)
             return build_report(ExecutionStatus.ERROR, f"Execution error: {exc}")
         finally:
-            keep_trace = final.get("status") not in (None, ExecutionStatus.PASS) and final.get("trace")
-            browser.close(Path(final["trace"]) if keep_trace else None)
+            if owns_browser and browser is not None:
+                keep_trace = final.get("status") not in (None, ExecutionStatus.PASS) and final.get("trace")
+                browser.close(Path(final["trace"]) if keep_trace else None)

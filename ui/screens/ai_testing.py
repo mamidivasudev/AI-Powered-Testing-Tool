@@ -9,11 +9,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -22,6 +23,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSplitter,
     QTextEdit,
     QVBoxLayout,
@@ -32,11 +34,15 @@ from config.settings import AppSettings, STORAGE_DIR
 from core.agent.orchestrator import AgentOrchestrator
 from core.approvals.intervention import InterventionOutcome, InterventionRequest
 from core.credentials.manager import CredentialManager
-from core.models import ApprovalDecision, ApprovalRequest, ExecutionReport, ExecutionStatus
-from database.repositories.db import DatabaseManager
+from core.models import ApprovalDecision, ApprovalRequest, ExecutionReport, ExecutionStatus, Recording
 from core.planner.planner import TestPlanner
+from core.recording.manual_recorder import ManualRecorder
+from core.replay.engine import ReplayEngine
+from database.repositories.db import DatabaseManager
 from demo_application.server import HMSDemoServer
 from services.projects.store import ProjectProfile, ProjectStore
+from services.recordings.service import RecordingService
+from services.test_cases.service import TestCaseService
 from ui.components.widgets import ApprovalDialog, InterventionDialog, make_card
 
 
@@ -68,6 +74,8 @@ class AITestingScreen(QWidget):
         self._url_dirty = False  # becomes True once the user types in the URL box
         self._active_project = ""
         self._active_env = ""
+        self._active_test_case_id: int | None = None
+        self._active_recording: Recording | None = None
         self.on_run_finished = on_run_finished
         self._projects: list[ProjectProfile] = []
         self._demo_server: HMSDemoServer | None = None
@@ -181,6 +189,26 @@ class AITestingScreen(QWidget):
         cred_row.addWidget(QLabel("Session:"))
         cred_row.addWidget(self.session_input, stretch=1)
         prompt_lay.addLayout(cred_row)
+
+        # Record & Replay controls row
+        rr_row = QHBoxLayout()
+        self.mode_combo = QComboBox()
+        self.mode_combo.addItem("Auto (Replay if recorded)", "auto")
+        self.mode_combo.addItem("AI only", "ai")
+        self.mode_combo.addItem("Replay only", "replay")
+        self.save_rec_chk = QCheckBox("Save as recording after PASS")
+        self.save_rec_chk.setChecked(True)
+        self.record_btn = QPushButton("Record manually")
+        self.record_btn.setObjectName("SecondaryButton")
+        self.record_btn.clicked.connect(self._start_manual_record)
+        self.rec_badge = QLabel("Recording: none")
+        self.rec_badge.setObjectName("CardLabel")
+        rr_row.addWidget(QLabel("Mode:"))
+        rr_row.addWidget(self.mode_combo)
+        rr_row.addWidget(self.save_rec_chk)
+        rr_row.addWidget(self.record_btn)
+        rr_row.addWidget(self.rec_badge, stretch=1)
+        prompt_lay.addLayout(rr_row)
         root.addWidget(prompt_card)
 
         # Row 4: Action buttons (Start AI Testing + Generate Plan + Pause + Stop)
@@ -222,7 +250,8 @@ class AITestingScreen(QWidget):
         shot_card, shot_lay = make_card("LIVE SCREENSHOT & LOGS")
         self.screenshot_lbl = QLabel("No screenshot yet")
         self.screenshot_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.screenshot_lbl.setMinimumHeight(130)
+        self.screenshot_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.screenshot_lbl.setMinimumSize(260, 140)
         shot_lay.addWidget(self.screenshot_lbl, stretch=2)
         self.logs_box = QTextEdit()
         self.logs_box.setReadOnly(True)
@@ -411,6 +440,12 @@ class AITestingScreen(QWidget):
         session_name = self.session_input.text().strip() or None
         project_name = self._active_project or "Default"
         env_name = self._active_env or "Local"
+        selected_mode = str(self.mode_combo.currentData() or "auto")
+        save_rec = self.save_rec_chk.isChecked()
+        active_tc_id = self._active_test_case_id
+        active_rec = self._active_recording
+        if active_rec is None and active_tc_id is not None and self.db is not None:
+            active_rec = RecordingService(self.db).get_active(active_tc_id)
         timeout_sec = 120
 
         def _wait_for(lock: threading.Event, timeout: float | None) -> bool:
@@ -445,18 +480,76 @@ class AITestingScreen(QWidget):
                     settings=run_settings,
                     log_callback=lambda m: self._signals.log.emit(m),
                 )
-                rep = orch.run(
-                    url=url,
-                    objective=objective,
-                    expected_results=expected,
-                    secrets=secrets,
-                    stop_event=self._stop_event,
-                    pause_event=self._pause_event,
-                    approval_callback=approval_cb,
-                    intervention_callback=intervention_cb,
-                    session_name=session_name,
-                    event_callback=lambda ev: self._signals.event.emit(ev),
-                )
+                use_replay = (selected_mode == "replay") or (selected_mode == "auto" and active_rec is not None)
+                if selected_mode == "replay" and active_rec is None:
+                    rep = ExecutionReport(
+                        run_id="norec",
+                        objective=objective,
+                        url=url,
+                        status=ExecutionStatus.INCOMPLETE,
+                        mode="replay",
+                        started_at=datetime.now().isoformat(timespec="seconds"),
+                        summary="No active recording loaded for Replay only mode.",
+                    )
+                elif use_replay and active_rec is not None:
+                    fallback = orch if run_settings.execution.allow_ai_fallback else None
+                    rep = ReplayEngine(
+                        settings=run_settings,
+                        log_callback=lambda m: self._signals.log.emit(m),
+                    ).run(
+                        recording=active_rec,
+                        url=url,
+                        secrets=secrets,
+                        expected_results=expected,
+                        objective=objective,
+                        stop_event=self._stop_event,
+                        pause_event=self._pause_event,
+                        approval_callback=approval_cb,
+                        intervention_callback=intervention_cb,
+                        event_callback=lambda ev: self._signals.event.emit(ev),
+                        fallback_orchestrator=fallback,
+                    )
+                    if self.db is not None and active_rec.id is not None:
+                        rec_svc = RecordingService(self.db)
+                        rec_svc.record_result(
+                            active_rec.id,
+                            passed=(rep.status == ExecutionStatus.PASS),
+                            status=rep.status.value,
+                            needs_update=True if rep.healed_steps else None,
+                        )
+                        if rep.mode == "hybrid" and rep.status == ExecutionStatus.PASS and rep.recording is not None and save_rec and active_tc_id is not None:
+                            saved = rec_svc.save(active_tc_id, rep.recording, make_active=True)
+                            self._active_recording = saved
+                else:
+                    rep = orch.run(
+                        url=url,
+                        objective=objective,
+                        expected_results=expected,
+                        secrets=secrets,
+                        stop_event=self._stop_event,
+                        pause_event=self._pause_event,
+                        approval_callback=approval_cb,
+                        intervention_callback=intervention_cb,
+                        session_name=session_name,
+                        event_callback=lambda ev: self._signals.event.emit(ev),
+                        test_case_id=active_tc_id,
+                    )
+                    if rep.status == ExecutionStatus.PASS and rep.recording is not None and save_rec and self.db is not None:
+                        tc_id = active_tc_id
+                        if tc_id is None:
+                            tc = TestCaseService(self.db).create(
+                                name=objective[:60] or "Recorded Run",
+                                instruction=objective,
+                                expected_results="|".join(expected),
+                                url=url,
+                                project_name=project_name,
+                            )
+                            tc_id = tc.id
+                            self._active_test_case_id = tc_id
+                        saved = RecordingService(self.db).save(tc_id, rep.recording, make_active=True)
+                        rep.recording = saved
+                        rep.recording_id = saved.id
+                        self._active_recording = saved
             except Exception as exc:  # noqa: BLE001 - never leave the UI stuck in "running"
                 rep = ExecutionReport(
                     run_id="error",
@@ -536,6 +629,117 @@ class AITestingScreen(QWidget):
         self._intervention_result = dlg.outcome
         self._intervention_lock.set()
 
+    def load_test_case(self, test_case_id: int | None, url: str, instruction: str, expected: str) -> None:
+        self._active_test_case_id = test_case_id
+        self._active_recording = (
+            RecordingService(self.db).get_active(test_case_id)
+            if (test_case_id is not None and self.db is not None)
+            else None
+        )
+        if url:
+            self._url_dirty = True
+            self.url_input.setText(url)
+        self.objective_input.setPlainText(instruction)
+        self.expected_input.setText(expected)
+        self._refresh_rec_badge()
+
+    def _refresh_rec_badge(self) -> None:
+        if self._active_recording is None:
+            self.rec_badge.setText("Recording: none")
+            return
+        st = self._active_recording.stats.last_replay_status or "new"
+        upd = " (needs update)" if self._active_recording.needs_update else ""
+        self.rec_badge.setText(f"Recording v{self._active_recording.version} - last replay {st}{upd}")
+
+    def _start_manual_record(self) -> None:
+        url = self.url_input.text().strip()
+        if not url:
+            QMessageBox.warning(self, "Missing URL", "Enter an Application URL first.")
+            return
+        run_settings = AppSettings(
+            ollama=self.settings.ollama.model_copy(),
+            execution=self.settings.execution.model_copy(),
+        )
+        run_settings.execution.headless = False
+        p_idx = self.project_combo.currentIndex()
+        e_idx = self.env_combo.currentIndex()
+        if 0 <= p_idx < len(self._projects) and 0 <= e_idx < len(self._projects[p_idx].environments):
+            env = self._projects[p_idx].environments[e_idx]
+            hosts = list(env.allowed_hosts)
+            if self._demo_server is not None and url.startswith(self._demo_server.base_url):
+                hosts.append(url.split("//", 1)[-1].split("/", 1)[0])
+            run_settings.execution.allowed_hosts = list(dict.fromkeys(hosts))
+            run_settings.execution.allowed_asset_hosts = list(env.allowed_asset_hosts)
+            run_settings.execution.read_only = env.read_only
+
+        recorder = ManualRecorder(settings=run_settings)
+        try:
+            recorder.start(url)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "Recorder Error", str(exc))
+            return
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Manual Recorder")
+        dlg.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+        lay = QVBoxLayout(dlg)
+        cnt_lbl = QLabel("Recorded steps: 0")
+        lay.addWidget(cnt_lbl)
+        row = QHBoxLayout()
+        pause_b = QPushButton("Pause")
+        pause_b.setObjectName("SecondaryButton")
+        stop_b = QPushButton("Stop & Save")
+        stop_b.setObjectName("PrimaryButton")
+        row.addWidget(pause_b)
+        row.addWidget(stop_b)
+        lay.addLayout(row)
+
+        def toggle_p() -> None:
+            if recorder.paused:
+                recorder.resume()
+                pause_b.setText("Pause")
+            else:
+                recorder.pause()
+                pause_b.setText("Resume")
+
+        pause_b.clicked.connect(toggle_p)
+        stop_b.clicked.connect(dlg.accept)
+
+        timer = QTimer(dlg)
+        def tick() -> None:
+            try:
+                recorder.poll(80)
+                cnt_lbl.setText(f"Recorded steps: {recorder.step_count}")
+            except Exception:  # noqa: BLE001
+                timer.stop()
+        timer.timeout.connect(tick)
+        timer.start(100)
+        dlg.exec()
+        timer.stop()
+
+        expected = [e.strip() for e in self.expected_input.text().split("|") if e.strip()]
+        rec = recorder.stop(expected_results=expected, test_case_id=self._active_test_case_id)
+        if self.db is not None:
+            tc_id = self._active_test_case_id
+            if tc_id is None:
+                tc = TestCaseService(self.db).create(
+                    name=f"Manual {url[:40]}",
+                    instruction=self.objective_input.toPlainText().strip() or f"Manual recording on {url}",
+                    expected_results="|".join(expected),
+                    url=url,
+                )
+                tc_id = tc.id
+                self._active_test_case_id = tc_id
+            saved = RecordingService(self.db).save(tc_id, rec, make_active=True)
+            self._active_recording = saved
+            self._refresh_rec_badge()
+        if recorder.blocked_navigations:
+            QMessageBox.information(
+                self,
+                "Blocked Navigations",
+                "Some unauthorized navigations were blocked:\n" + "\n".join(recorder.blocked_navigations),
+            )
+
     def _on_finished(self, report: ExecutionReport) -> None:
         self.start_btn.setEnabled(True)
         self.pause_btn.setEnabled(False)
@@ -544,7 +748,8 @@ class AITestingScreen(QWidget):
         passed_g = sum(1 for g in report.goals if g.status.value == "Completed")
         self.assertions_val.setText(f"{passed_g}/{len(report.goals)}")
         self.duration_val.setText(f"{report.duration_seconds}s")
-        self.live_status_lbl.setText(f"{report.status.value}: {report.summary}")
+        self.live_status_lbl.setText(f"[{report.mode.upper()}] {report.status.value}: {report.summary}")
+        self._refresh_rec_badge()
         if report.screenshots:
             self._update_screenshot(report.screenshots[-1])
         if self.on_run_finished:
