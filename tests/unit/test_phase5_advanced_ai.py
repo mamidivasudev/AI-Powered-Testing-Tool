@@ -5,6 +5,10 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+pytest.importorskip("langgraph", reason="optional dependency: pip install -r requirements-advanced.txt")
+
 from ai.analysis.failure_analyzer import FailureAnalyzer
 from ai.analysis.self_healer import SelfHealer
 from ai.vision.analyzer import VisionAnalyzer

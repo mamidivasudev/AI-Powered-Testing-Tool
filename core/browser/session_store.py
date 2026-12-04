@@ -28,6 +28,10 @@ class SessionStore:
     def save_context_state(self, context: BrowserContext, session_name: str) -> Path:
         target = self.path_for(session_name)
         context.storage_state(path=str(target))
+        try:  # session files contain live cookies/tokens: owner-only access (best effort; no-op on Windows ACLs)
+            target.chmod(0o600)
+        except OSError:
+            pass
         return target
 
     def clear(self, session_name: str) -> None:

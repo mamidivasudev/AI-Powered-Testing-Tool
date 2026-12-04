@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urljoin
 from pydantic import BaseModel, Field, ValidationError
 
 from core.approvals.manager import ApprovalManager
@@ -125,6 +126,19 @@ TOOL_SCHEMAS: dict[str, type[BaseModel]] = {
 }
 
 
+def tool_call_json_schema() -> dict[str, Any]:
+    """JSON schema for Ollama structured output: forces a known tool name and an object of arguments."""
+    return {
+        "type": "object",
+        "properties": {
+            "tool_name": {"type": "string", "enum": sorted(TOOL_SCHEMAS.keys())},
+            "arguments": {"type": "object"},
+            "reasoning": {"type": "string"},
+        },
+        "required": ["tool_name", "arguments"],
+    }
+
+
 class ToolRegistry:
     """Validates AI tool calls with Pydantic + SafetyPolicyEngine and executes them."""
 
@@ -208,11 +222,12 @@ class ToolRegistry:
 
         schema = TOOL_SCHEMAS.get(tool)
         if schema is None:
+            # Not a safety event: the model produced an unusable tool name. Tell it and let it retry.
             return ToolExecutionResult(
                 tool_name=tool,
                 success=False,
-                blocked=True,
-                message=f"Unknown or disallowed tool: '{tool}'",
+                blocked=False,
+                message=f"Unknown tool '{tool}'. Valid tools: {', '.join(sorted(TOOL_SCHEMAS))}",
             )
 
         try:
@@ -226,14 +241,39 @@ class ToolRegistry:
                 message=f"Invalid tool arguments for '{tool}' ({field}: {first_err['msg']}). Expected: {schema.model_json_schema().get('properties', {}).keys()}",
             )
 
+        # Relative navigation ("/dashboard") is resolved against the current page, then policy-checked.
+        if tool == "navigate" and isinstance(args, NavigateArgs):
+            resolved_url = urljoin(observation.url or "", args.url)
+            if resolved_url != args.url:
+                args = NavigateArgs(url=resolved_url)
+                request = ToolCallRequest(
+                    tool_name=tool, arguments={"url": resolved_url}, reasoning=request.reasoning
+                )
+
         decision = safety.validate_tool_call(request, observation)
         if not decision.allowed:
+            if decision.kind == "invalid":
+                return ToolExecutionResult(
+                    tool_name=tool, success=False, blocked=False, message=f"Invalid tool call: {decision.reason}"
+                )
             return ToolExecutionResult(
                 tool_name=tool,
                 success=False,
                 blocked=True,
                 message=f"BLOCKED by safety policy: {decision.reason}",
             )
+
+        if tool == "press_key" and isinstance(args, PressKeyArgs):
+            key_decision = safety.validate_key_press(args.key, browser.focused_element_info())
+            if not key_decision.allowed:
+                return ToolExecutionResult(
+                    tool_name=tool,
+                    success=False,
+                    blocked=True,
+                    message=f"BLOCKED by safety policy: {key_decision.reason}",
+                )
+            if key_decision.requires_approval:
+                decision = key_decision
 
         if decision.requires_approval:
             mgr = approvals or ApprovalManager()
@@ -340,8 +380,8 @@ class ToolRegistry:
                 return ToolExecutionResult(
                     tool_name=tool,
                     success=True,
-                    message=f"Saved screenshot to {saved}",
-                    data={"screenshot": saved},
+                    message=f"Saved screenshot to {saved}" if saved else "Screenshot failed (page unavailable)",
+                    data={"screenshot": saved} if saved else {},
                     duration_ms=(time.monotonic() - started) * 1000,
                 )
 

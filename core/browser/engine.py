@@ -38,6 +38,8 @@ class BrowserEngine:
         self._active_frame: Frame | None = None
         self.console_errors: list[str] = []
         self.failed_requests: list[str] = []
+        self.dialogs: list[str] = []
+        self._tracing = False
 
     @property
     def page(self) -> Page:
@@ -64,6 +66,12 @@ class BrowserEngine:
         if self._storage_state_path and self._storage_state_path.exists():
             ctx_kwargs["storage_state"] = str(self._storage_state_path)
         self._context = self._browser.new_context(**ctx_kwargs)
+        if self.config.record_trace:
+            try:
+                self._context.tracing.start(screenshots=True, snapshots=True, sources=False)
+                self._tracing = True
+            except Exception:  # noqa: BLE001
+                self._tracing = False
         if self._request_validator is not None or self._url_validator is not None:
             self._context.route("**/*", self._handle_route)
         self._context.on("page", self._on_new_page)
@@ -73,6 +81,15 @@ class BrowserEngine:
     def _attach_page_listeners(self, page: Page) -> None:
         page.on("console", self._on_console)
         page.on("requestfailed", self._on_request_failed)
+        page.on("dialog", self._on_dialog)
+
+    def _on_dialog(self, dialog) -> None:  # type: ignore[no-untyped-def]
+        """Record alert/confirm/prompt text as evidence, then dismiss (never auto-accept)."""
+        try:
+            self.dialogs.append(f"{dialog.type}: {dialog.message[:200]}")
+            dialog.dismiss()
+        except Exception:  # noqa: BLE001
+            pass
 
     def _on_new_page(self, new_page: Page) -> None:
         self._attach_page_listeners(new_page)
@@ -97,10 +114,23 @@ class BrowserEngine:
     def _on_request_failed(self, req) -> None:  # type: ignore[no-untyped-def]
         self.failed_requests.append(f"{req.method} {req.url}")
 
-    def close(self) -> None:
-        """Close page, context, browser, and Playwright safely."""
+    def close(self, trace_path: Path | None = None) -> None:
+        """Close page, context, browser, and Playwright safely.
+
+        If `trace_path` is given, the Playwright trace (zip) is saved there; otherwise discarded.
+        """
         try:
             if self._context is not None:
+                if self._tracing:
+                    try:
+                        if trace_path is not None:
+                            trace_path.parent.mkdir(parents=True, exist_ok=True)
+                            self._context.tracing.stop(path=str(trace_path))
+                        else:
+                            self._context.tracing.stop()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    self._tracing = False
                 self._context.close()
         finally:
             self._context = None
@@ -118,10 +148,43 @@ class BrowserEngine:
     def list_tabs(self) -> list[dict[str, Any]]:
         if self._context is None:
             return []
-        return [
-            {"index": idx, "url": p.url, "title": p.title(), "active": p == self._page}
-            for idx, p in enumerate(self._context.pages)
-        ]
+        tabs: list[dict[str, Any]] = []
+        for idx, p in enumerate(self._context.pages):
+            try:
+                title = p.title()
+            except Exception:  # noqa: BLE001
+                title = ""
+            tabs.append({"index": idx, "url": p.url, "title": title, "active": p == self._page})
+        return tabs
+
+    def focused_element_info(self) -> dict[str, Any] | None:
+        """Describe document.activeElement (used to vet keyboard activation such as Enter)."""
+        try:
+            return self.active_target.evaluate(
+                """() => {
+                  const el = document.activeElement;
+                  if (!el || el === document.body) return null;
+                  const form = el.closest('form');
+                  let submit = null;
+                  if (form) submit = form.querySelector('button[type=submit], input[type=submit], button:not([type])');
+                  const txt = (n) => ((n && (n.innerText || n.value)) || '').trim().slice(0, 80);
+                  return {
+                    tag: el.tagName.toLowerCase(),
+                    type: (el.getAttribute('type') || '').toLowerCase(),
+                    id: el.id || '',
+                    name: el.getAttribute('name') || '',
+                    testid: el.getAttribute('data-testid') || '',
+                    data_action: el.getAttribute('data-action') || (submit ? (submit.getAttribute('data-action') || '') : ''),
+                    href: el.getAttribute('href') || '',
+                    text: txt(el),
+                    in_form: Boolean(form),
+                    form_action: form ? (form.getAttribute('action') || '') : '',
+                    submit_label: txt(submit)
+                  };
+                }"""
+            )
+        except Exception:  # noqa: BLE001
+            return None
 
     def switch_tab(self, index: int) -> str:
         if self._context is None:
@@ -261,6 +324,10 @@ class BrowserEngine:
         )
 
     def screenshot(self, path: Path) -> str:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self.page.screenshot(path=str(path), full_page=False)
-        return str(path)
+        """Capture a screenshot; returns "" (never raises) if the page is gone/crashed."""
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self.page.screenshot(path=str(path), full_page=False)
+            return str(path)
+        except Exception:  # noqa: BLE001
+            return ""

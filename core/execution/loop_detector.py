@@ -14,14 +14,21 @@ class LoopDetector:
 
     def __init__(self, config: ExecutionConfig | None = None) -> None:
         self.config = config or ExecutionConfig()
-        self._seen_signatures: set[str] = set()
-        self._seen_assertions: set[str] = set()
+        self._counts: dict[str, int] = {}
+        self._last_sig: str | None = None
+        self._paused_total: float = 0.0
         self._last_fingerprint: str | None = None
         self._no_progress_streak: int = 0
         self._started_at: float = time.monotonic()
 
     def elapsed_seconds(self) -> float:
-        return time.monotonic() - self._started_at
+        """Active run time: wall clock minus time spent paused / waiting for a human."""
+        return max(0.0, time.monotonic() - self._started_at - self._paused_total)
+
+    def exclude_time(self, seconds: float) -> None:
+        """Do not count `seconds` (pause, human intervention, approval wait) against the time budget."""
+        if seconds > 0:
+            self._paused_total += seconds
 
     def check_limits(self, action_count: int) -> str | None:
         """Return a termination reason if max actions or max duration is exceeded."""
@@ -42,14 +49,16 @@ class LoopDetector:
             {"tool": tool_name, "args": arguments, "fp": page_fingerprint},
             sort_keys=True,
         )
-        if tool_name in ("verify_text", "verify_element", "verify_url"):
-            if sig in self._seen_assertions:
-                return f"Repeated assertion '{tool_name}' on unchanged page state"
-            self._seen_assertions.add(sig)
-        else:
-            if sig in self._seen_signatures:
-                return f"Repeated action '{tool_name}' on unchanged page state"
-            self._seen_signatures.add(sig)
+        is_assertion = tool_name in ("verify_text", "verify_element", "verify_url")
+        # Immediate repetition on an unchanged state is a loop; otherwise tolerate legitimate
+        # revisits of a state and only stop when the exact same step happens a 3rd time.
+        count = self._counts.get(sig, 0) + 1
+        consecutive = sig == self._last_sig
+        self._counts[sig] = count
+        self._last_sig = sig
+        if consecutive or count >= 3:
+            label = "assertion" if is_assertion else "action"
+            return f"Repeated {label} '{tool_name}' on unchanged page state"
 
         if self._last_fingerprint == page_fingerprint and tool_name not in (
             "inspect_page",

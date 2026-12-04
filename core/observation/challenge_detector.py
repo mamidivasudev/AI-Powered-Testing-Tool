@@ -25,7 +25,11 @@ _DETECT_SCRIPT = """() => {
   const turnstileEl = document.querySelector('iframe[src*="challenges.cloudflare.com"], .cf-turnstile');
   const sitekeyEl = document.querySelector('[data-sitekey]');
   const sitekey = sitekeyEl ? (sitekeyEl.getAttribute('data-sitekey') || '') : '';
-  const otpEl = document.querySelector('input[autocomplete="one-time-code"], input[name*="otp" i], input[id*="otp" i]');
+  // OTP field: explicit autocomplete hint, or a *token* "otp" in name/id (not "footprint", "depot"...)
+  const otpRe = /(^|[_\\-\\[\\s.])(otp|totp|mfa|2fa)($|[_\\-\\]\\s.])/i;
+  const isShown = (e) => { const r = e.getBoundingClientRect(); const st = getComputedStyle(e); return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none'; };
+  const otpEl = Array.from(document.querySelectorAll('input')).find((e) =>
+    isShown(e) && (e.getAttribute('autocomplete') === 'one-time-code' || otpRe.test(e.name || '') || otpRe.test(e.id || '')));
   const bodyText = (document.body ? document.body.innerText : '').toLowerCase();
   return {
     hasV2: Boolean(recaptchaV2Frame),
@@ -70,11 +74,12 @@ class ChallengeDetector:
                 challenge_type="turnstile",
                 details="Cloudflare Turnstile challenge detected on page",
             )
-        if res.get("hasV3"):
+        if res.get("hasV3") and not (res.get("hasOtp") or res.get("hasExpiredText")):
+            # reCAPTCHA v3 / badge is invisible and needs no human action: informational only.
             return ChallengeDetection(
-                detected=True,
+                detected=False,
                 challenge_type="recaptcha_v3",
-                details="Google reCAPTCHA v3 / invisible reCAPTCHA detected on page",
+                details="Invisible reCAPTCHA v3 badge present (no human action required)",
                 is_official_qa_test_key=is_qa_key,
             )
         if res.get("hasOtp"):

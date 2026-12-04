@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 import threading
 import time
@@ -133,7 +134,7 @@ class _HMSHandler(BaseHTTPRequestHandler):
         qs = parse_qs(parsed.query)
 
         if path in ("/", "/login"):
-            err = qs.get("error", [""])[0]
+            err = html.escape(qs.get("error", [""])[0])
             err_html = f'<p id="message" class="msg error" role="alert">{err}</p>' if err else '<p id="message">Enter synthetic demo credentials</p>'
             body = f"""
             <h1 id="title">HMS Login</h1>
@@ -209,19 +210,21 @@ class _HMSHandler(BaseHTTPRequestHandler):
 
         if path == "/patients":
             query = qs.get("q", [""])[0].strip().lower()
+            query_html = html.escape(query, quote=True)
             rows = [
                 p for p in self.state.patients
                 if not query or query in p["name"].lower() or query in p["id"].lower() or query in p["mobile"]
             ]
+            e = lambda v: html.escape(str(v), quote=True)  # noqa: E731
             row_html = "".join(
-                f"<tr><td>{p['id']}</td><td>{p['name']}</td><td>{p['age']}</td><td>{p['gender']}</td><td>{p['mobile']}</td><td>{p['blood_group']}</td>"
-                f"<td><form method='POST' action='/api/patients/delete' style='display:inline'><input type='hidden' name='id' value='{p['id']}'><button type='submit' class='danger' data-testid='delete-{p['id']}' data-action='destructive'>Delete</button></form></td></tr>"
+                f"<tr><td>{e(p['id'])}</td><td>{e(p['name'])}</td><td>{e(p['age'])}</td><td>{e(p['gender'])}</td><td>{e(p['mobile'])}</td><td>{e(p['blood_group'])}</td>"
+                f"<td><form method='POST' action='/api/patients/delete' style='display:inline'><input type='hidden' name='id' value='{e(p['id'])}'><button type='submit' class='danger' data-testid='delete-{e(p['id'])}' data-action='destructive'>Delete</button></form></td></tr>"
                 for p in rows
             )
             body = f"""
             <h1 id="title">Patient List</h1>
             <form method="GET" action="/patients">
-              <input id="search" name="q" value="{query}" placeholder="Search by name, ID, or mobile" style="max-width:260px; display:inline-block;">
+              <input id="search" name="q" value="{query_html}" placeholder="Search by name, ID, or mobile" style="max-width:260px; display:inline-block;">
               <button type="submit" id="search-btn" data-testid="search-button">Search</button>
             </form>
             <table id="patient-table">
@@ -328,7 +331,7 @@ class _HMSHandler(BaseHTTPRequestHandler):
             pid = form.get("patient_id", "").strip()
             dept = form.get("department", "General").strip()
             self.state.appointments.append({"patient_id": pid, "department": dept})
-            body = f"<h1 id='title'>Appointment Confirmed</h1><p id='message' class='msg success'>Appointment booked for {pid} in {dept}</p>"
+            body = f"<h1 id='title'>Appointment Confirmed</h1><p id='message' class='msg success'>Appointment booked for {html.escape(pid)} in {html.escape(dept)}</p>"
             self._send_html(_render_layout("Appointment Confirmed", body))
             return
 

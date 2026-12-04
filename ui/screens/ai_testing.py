@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import threading
+import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
@@ -18,16 +21,19 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSplitter,
     QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
-from config.settings import AppSettings
+from config.settings import AppSettings, STORAGE_DIR
 from core.agent.orchestrator import AgentOrchestrator
 from core.approvals.intervention import InterventionOutcome, InterventionRequest
-from core.models import ApprovalDecision, ApprovalRequest, ExecutionReport
+from core.credentials.manager import CredentialManager
+from core.models import ApprovalDecision, ApprovalRequest, ExecutionReport, ExecutionStatus
+from database.repositories.db import DatabaseManager
 from core.planner.planner import TestPlanner
 from demo_application.server import HMSDemoServer
 from services.projects.store import ProjectProfile, ProjectStore
@@ -51,10 +57,17 @@ class AITestingScreen(QWidget):
         project_store: ProjectStore,
         on_run_finished: Callable[[], None] | None = None,
         parent: QWidget | None = None,
+        db: DatabaseManager | None = None,
     ) -> None:
         super().__init__(parent)
         self.settings = settings
         self.project_store = project_store
+        self.db = db
+        self.cred_mgr = CredentialManager(db) if db is not None else None
+        self._worker_thread: threading.Thread | None = None
+        self._url_dirty = False  # becomes True once the user types in the URL box
+        self._active_project = ""
+        self._active_env = ""
         self.on_run_finished = on_run_finished
         self._projects: list[ProjectProfile] = []
         self._demo_server: HMSDemoServer | None = None
@@ -71,7 +84,16 @@ class AITestingScreen(QWidget):
         self._signals.approval_needed.connect(self._on_approval_prompt)
         self._signals.intervention_needed.connect(self._on_intervention_prompt)
 
-        root = QVBoxLayout(self)
+        outer_layout = QVBoxLayout(self)
+        outer_layout.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        container = QWidget()
+        scroll.setWidget(container)
+        outer_layout.addWidget(scroll)
+
+        root = QVBoxLayout(container)
         root.setContentsMargins(20, 12, 20, 12)
         root.setSpacing(8)
 
@@ -80,6 +102,10 @@ class AITestingScreen(QWidget):
         title.setObjectName("PageTitle")
         header.addWidget(title)
         header.addStretch()
+        preset_btn = QPushButton("Load Local Preset")
+        preset_btn.setObjectName("SecondaryButton")
+        preset_btn.clicked.connect(self._load_local_preset)
+        header.addWidget(preset_btn)
         demo_btn = QPushButton("Load Local HMS Demo")
         demo_btn.setObjectName("SecondaryButton")
         demo_btn.clicked.connect(self._load_local_hms_demo)
@@ -105,6 +131,7 @@ class AITestingScreen(QWidget):
         url_card, url_lay = make_card("Application URL")
         self.url_input = QLineEdit()
         self.url_input.setPlaceholderText("http://127.0.0.1:8000/login")
+        self.url_input.textEdited.connect(lambda _t: setattr(self, "_url_dirty", True))
         url_lay.addWidget(self.url_input)
         root.addWidget(url_card)
 
@@ -119,10 +146,10 @@ class AITestingScreen(QWidget):
 
         opts_row = QHBoxLayout()
         self.expected_input = QLineEdit("Welcome to HMS Dashboard")
-        self.expected_input.setPlaceholderText("Expected result(s), | separated")
-        self.user_input = QLineEdit("demo")
+        self.expected_input.setPlaceholderText("Optional (leave blank for AI planning, or | separated)")
+        self.user_input = QLineEdit()
         self.user_input.setPlaceholderText("TEST_USERNAME")
-        self.pass_input = QLineEdit("demo123")
+        self.pass_input = QLineEdit()
         self.pass_input.setEchoMode(QLineEdit.EchoMode.Password)
         self.pass_input.setPlaceholderText("TEST_PASSWORD")
         self.headless_chk = QCheckBox("Headless")
@@ -136,6 +163,24 @@ class AITestingScreen(QWidget):
         opts_row.addWidget(self.headless_chk)
         opts_row.addWidget(self.approval_chk)
         prompt_lay.addLayout(opts_row)
+
+        # Saved credentials (OS keyring) + optional reusable login session
+        cred_row = QHBoxLayout()
+        self.cred_combo = QComboBox()
+        self.cred_combo.addItem("(use User/Pass fields above)", "")
+        if self.cred_mgr is not None:
+            try:
+                for c in self.cred_mgr.list_aliases():
+                    self.cred_combo.addItem(f"{c.alias} (keyring)", c.alias)
+            except Exception:  # noqa: BLE001
+                pass
+        self.session_input = QLineEdit()
+        self.session_input.setPlaceholderText("Optional session name (reuse login cookies between runs)")
+        cred_row.addWidget(QLabel("Saved credential:"))
+        cred_row.addWidget(self.cred_combo, stretch=1)
+        cred_row.addWidget(QLabel("Session:"))
+        cred_row.addWidget(self.session_input, stretch=1)
+        prompt_lay.addLayout(cred_row)
         root.addWidget(prompt_card)
 
         # Row 4: Action buttons (Start AI Testing + Generate Plan + Pause + Stop)
@@ -166,6 +211,7 @@ class AITestingScreen(QWidget):
 
         # Row 5: LIVE EXECUTION timeline + Live Screenshot Viewer
         split = QSplitter(Qt.Orientation.Horizontal)
+        split.setMinimumHeight(260)
         exec_card, exec_lay = make_card("LIVE EXECUTION")
         self.timeline_list = QListWidget()
         exec_lay.addWidget(self.timeline_list)
@@ -176,11 +222,11 @@ class AITestingScreen(QWidget):
         shot_card, shot_lay = make_card("LIVE SCREENSHOT & LOGS")
         self.screenshot_lbl = QLabel("No screenshot yet")
         self.screenshot_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.screenshot_lbl.setMinimumHeight(120)
+        self.screenshot_lbl.setMinimumHeight(130)
         shot_lay.addWidget(self.screenshot_lbl, stretch=2)
         self.logs_box = QTextEdit()
         self.logs_box.setReadOnly(True)
-        self.logs_box.setMaximumHeight(75)
+        self.logs_box.setMinimumHeight(90)
         shot_lay.addWidget(self.logs_box, stretch=1)
         split.addWidget(shot_card)
         split.setSizes([520, 420])
@@ -209,6 +255,21 @@ class AITestingScreen(QWidget):
 
         self.reload_projects()
 
+    def reload_credentials(self) -> None:
+        """Refresh the saved-credential dropdown (call after credentials change on the Test Data screen)."""
+        if self.cred_mgr is None:
+            return
+        current = self.cred_combo.currentData()
+        self.cred_combo.clear()
+        self.cred_combo.addItem("(use User/Pass fields above)", "")
+        try:
+            for c in self.cred_mgr.list_aliases():
+                self.cred_combo.addItem(f"{c.alias} (keyring)", c.alias)
+        except Exception:  # noqa: BLE001
+            pass
+        idx = self.cred_combo.findData(current)
+        self.cred_combo.setCurrentIndex(idx if idx >= 0 else 0)
+
     def reload_projects(self) -> None:
         self._projects = self.project_store.load()
         self.project_combo.blockSignals(True)
@@ -231,14 +292,39 @@ class AITestingScreen(QWidget):
         p_idx = self.project_combo.currentIndex()
         if 0 <= p_idx < len(self._projects) and 0 <= env_idx < len(self._projects[p_idx].environments):
             env = self._projects[p_idx].environments[env_idx]
-            if not self.url_input.text().strip():
+            # Follow the environment unless the user typed their own URL.
+            if not self._url_dirty or not self.url_input.text().strip():
                 self.url_input.setText(env.base_url)
+                self._url_dirty = False
             self.approval_chk.setChecked(env.require_approval_for_sensitive)
+
+    def _load_local_preset(self) -> None:
+        preset_path = STORAGE_DIR / "local_preset.json"
+        if not preset_path.exists():
+            QMessageBox.information(
+                self,
+                "No Local Preset",
+                f"Create {preset_path} to store local test presets (gitignored).",
+            )
+            return
+        data = json.loads(preset_path.read_text(encoding="utf-8"))
+        self._url_dirty = True
+        alias = str(data.get("credential_alias", ""))
+        if alias:
+            idx = self.cred_combo.findData(alias)
+            if idx >= 0:
+                self.cred_combo.setCurrentIndex(idx)
+        self.url_input.setText(str(data.get("url", "")))
+        self.user_input.setText(str(data.get("username", "")))
+        self.pass_input.setText(str(data.get("password", "")))
+        self.expected_input.setText(str(data.get("expected", "")))
+        self.objective_input.setPlainText(str(data.get("objective", "")))
 
     def _load_local_hms_demo(self) -> None:
         if self._demo_server is None:
             self._demo_server = HMSDemoServer()
             self._demo_server.start()
+        self._url_dirty = True
         self.url_input.setText(f"{self._demo_server.base_url}/login")
         self.user_input.setText("demo")
         self.pass_input.setText("demo123")
@@ -264,8 +350,8 @@ class AITestingScreen(QWidget):
     def _start_testing(self) -> None:
         url = self.url_input.text().strip()
         expected = [e.strip() for e in self.expected_input.text().split("|") if e.strip()]
-        if not url or not expected:
-            QMessageBox.warning(self, "Missing Input", "Enter both Application URL and Expected Result(s).")
+        if not url:
+            QMessageBox.warning(self, "Missing Input", "Enter an Application URL.")
             return
 
         run_settings = AppSettings(
@@ -279,9 +365,21 @@ class AITestingScreen(QWidget):
         e_idx = self.env_combo.currentIndex()
         if 0 <= p_idx < len(self._projects) and 0 <= e_idx < len(self._projects[p_idx].environments):
             env = self._projects[p_idx].environments[e_idx]
-            run_settings.execution.allowed_hosts = list(dict.fromkeys(env.allowed_hosts + ["localhost", "127.0.0.1"]))
+            hosts = list(env.allowed_hosts)
+            # The built-in demo server is always allowed, but only that exact server (host:port).
+            if self._demo_server is not None and url.startswith(self._demo_server.base_url):
+                demo_host = url.split("//", 1)[-1].split("/", 1)[0]
+                hosts.append(demo_host)
+            run_settings.execution.allowed_hosts = list(dict.fromkeys(hosts))
             run_settings.execution.allowed_asset_hosts = list(env.allowed_asset_hosts)
             run_settings.execution.allow_destructive = env.allow_destructive and not env.read_only
+            run_settings.execution.read_only = env.read_only
+            # An environment that requires approval cannot be relaxed by unticking the box.
+            run_settings.execution.require_approval_for_sensitive = (
+                self.approval_chk.isChecked() or env.require_approval_for_sensitive
+            )
+            self._active_project = self._projects[p_idx].name
+            self._active_env = env.name
 
         self._stop_event.clear()
         self._pause_event.clear()
@@ -296,45 +394,90 @@ class AITestingScreen(QWidget):
         self.pause_btn.setText("Pause")
         self.stop_btn.setEnabled(True)
 
-        secrets = {}
-        if self.user_input.text():
-            secrets["TEST_USERNAME"] = self.user_input.text()
-        if self.pass_input.text():
-            secrets["TEST_PASSWORD"] = self.pass_input.text()
+        secrets: dict[str, str] = {}
+        alias = self.cred_combo.currentData() or ""
+        if alias and self.cred_mgr is not None:
+            try:
+                secrets.update(self.cred_mgr.get_secrets_for_alias(alias))
+            except Exception as exc:  # noqa: BLE001
+                QMessageBox.warning(self, "Credential error", f"Could not read '{alias}' from keyring: {exc}")
+        if not secrets:
+            if self.user_input.text():
+                secrets["TEST_USERNAME"] = self.user_input.text()
+            if self.pass_input.text():
+                secrets["TEST_PASSWORD"] = self.pass_input.text()
 
         objective = self.objective_input.toPlainText().strip()
+        session_name = self.session_input.text().strip() or None
+        project_name = self._active_project or "Default"
+        env_name = self._active_env or "Local"
+        timeout_sec = 120
+
+        def _wait_for(lock: threading.Event, timeout: float | None) -> bool:
+            """Wait for the UI thread's answer, but give up if the run is stopped or times out."""
+            deadline = None if timeout is None else time.monotonic() + timeout
+            while not lock.wait(0.5):
+                if self._stop_event.is_set():
+                    return False
+                if deadline is not None and time.monotonic() > deadline:
+                    return False
+            return True
 
         def approval_cb(req: ApprovalRequest) -> ApprovalDecision:
             self._approval_lock.clear()
+            self._approval_result = ApprovalDecision.REJECT
             self._signals.approval_needed.emit(req)
-            self._approval_lock.wait()
+            if not _wait_for(self._approval_lock, None):
+                return ApprovalDecision.STOP if self._stop_event.is_set() else ApprovalDecision.REJECT
             return self._approval_result
 
         def intervention_cb(req: InterventionRequest) -> InterventionOutcome:
             self._intervention_lock.clear()
+            self._intervention_result = InterventionOutcome.CANCELLED
             self._signals.intervention_needed.emit(req)
-            self._intervention_lock.wait()
+            if not _wait_for(self._intervention_lock, float(getattr(req, "timeout_sec", timeout_sec) or timeout_sec)):
+                return InterventionOutcome.CANCELLED
             return self._intervention_result
 
         def worker() -> None:
-            orch = AgentOrchestrator(
-                settings=run_settings,
-                log_callback=lambda m: self._signals.log.emit(m),
-            )
-            rep = orch.run(
-                url=url,
-                objective=objective,
-                expected_results=expected,
-                secrets=secrets,
-                stop_event=self._stop_event,
-                pause_event=self._pause_event,
-                approval_callback=approval_cb,
-                intervention_callback=intervention_cb,
-                event_callback=lambda ev: self._signals.event.emit(ev),
-            )
+            try:
+                orch = AgentOrchestrator(
+                    settings=run_settings,
+                    log_callback=lambda m: self._signals.log.emit(m),
+                )
+                rep = orch.run(
+                    url=url,
+                    objective=objective,
+                    expected_results=expected,
+                    secrets=secrets,
+                    stop_event=self._stop_event,
+                    pause_event=self._pause_event,
+                    approval_callback=approval_cb,
+                    intervention_callback=intervention_cb,
+                    session_name=session_name,
+                    event_callback=lambda ev: self._signals.event.emit(ev),
+                )
+            except Exception as exc:  # noqa: BLE001 - never leave the UI stuck in "running"
+                rep = ExecutionReport(
+                    run_id="error",
+                    objective=objective,
+                    url=url,
+                    status=ExecutionStatus.ERROR,
+                    started_at=datetime.now().isoformat(timespec="seconds"),
+                    summary=f"Unexpected error before/while running: {exc}",
+                )
+            else:
+                if self.db is not None:
+                    try:
+                        self.db.save_execution_report(
+                            rep, project_name=project_name, environment_name=env_name
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        self._signals.log.emit(f"Could not save run to history database: {exc}")
             self._signals.finished.emit(rep)
 
-        threading.Thread(target=worker, daemon=True).start()
+        self._worker_thread = threading.Thread(target=worker, daemon=True)
+        self._worker_thread.start()
 
     def _toggle_pause(self) -> None:
         if self._pause_event.is_set():
@@ -409,6 +552,11 @@ class AITestingScreen(QWidget):
 
     def cleanup(self) -> None:
         self._stop_event.set()
+        self._pause_event.clear()
+        self._approval_lock.set()
+        self._intervention_lock.set()
+        if self._worker_thread is not None and self._worker_thread.is_alive():
+            self._worker_thread.join(timeout=15)  # lets Chromium shut down cleanly
         if self._demo_server is not None:
             self._demo_server.stop()
             self._demo_server = None

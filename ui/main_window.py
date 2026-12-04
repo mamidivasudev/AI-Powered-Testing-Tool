@@ -67,13 +67,13 @@ class MainWindow(QMainWindow):
             self.settings, self.project_store, on_quick_start=lambda: self.switch_to(1)
         )
         self.ai_testing = AITestingScreen(
-            self.settings, self.project_store, on_run_finished=self._on_run_finished
+            self.settings, self.project_store, on_run_finished=self._on_run_finished, db=self.db
         )
         self.projects = ProjectsScreen(
             self.project_store, on_changed=self._on_projects_changed
         )
         self.test_cases = TestCasesScreen(self.db, on_load_in_runner=self._load_case_in_runner)
-        self.test_suites = TestSuitesScreen(self.db)
+        self.test_suites = TestSuitesScreen(self.db, settings=self.settings, on_run_finished=self._on_run_finished)
         self.test_data = TestDataScreen(self.db)
         self.history = HistoryScreen()
         self.reports = ReportsScreen()
@@ -115,6 +115,8 @@ class MainWindow(QMainWindow):
             btn.setProperty("active", "true" if idx == index else "false")
             btn.style().unpolish(btn)
             btn.style().polish(btn)
+        if index == 1:
+            self.ai_testing.reload_credentials()
         if index == 0:
             self.dashboard.refresh_data()
         elif index == 3:

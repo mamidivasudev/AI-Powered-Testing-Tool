@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+
+def utcnow() -> datetime:
+    """Naive UTC timestamp (datetime.utcnow() is deprecated since Python 3.12)."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 class Base(DeclarativeBase):
@@ -20,7 +25,7 @@ class ProjectRow(Base):
     description: Mapped[str] = mapped_column(Text, default="")
     owner: Mapped[str] = mapped_column(String(120), default="QA Team")
     default_model: Mapped[str] = mapped_column(String(100), default="qwen2.5:7b")
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class EnvironmentRow(Base):
@@ -44,7 +49,7 @@ class CredentialRefRow(Base):
     alias: Mapped[str] = mapped_column(String(100), unique=True, index=True)
     username: Mapped[str] = mapped_column(String(200), default="")
     description: Mapped[str] = mapped_column(String(255), default="")
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class TestCaseRow(Base):
@@ -62,8 +67,8 @@ class TestCaseRow(Base):
     priority: Mapped[str] = mapped_column(String(30), default="Medium")
     tags: Mapped[str] = mapped_column(String(255), default="")
     version: Mapped[int] = mapped_column(Integer, default=1)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class TestCaseVersionRow(Base):
@@ -74,7 +79,7 @@ class TestCaseVersionRow(Base):
     version: Mapped[int] = mapped_column(Integer)
     instruction: Mapped[str] = mapped_column(Text)
     expected_results: Mapped[str] = mapped_column(Text)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class TestDatasetRow(Base):
@@ -84,7 +89,7 @@ class TestDatasetRow(Base):
     name: Mapped[str] = mapped_column(String(150), unique=True, index=True)
     source_type: Mapped[str] = mapped_column(String(30), default="json")
     rows_json: Mapped[str] = mapped_column(Text, default="[]")
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class TestSuiteRow(Base):
@@ -94,7 +99,7 @@ class TestSuiteRow(Base):
     name: Mapped[str] = mapped_column(String(150), unique=True, index=True)
     description: Mapped[str] = mapped_column(Text, default="")
     stop_on_failure: Mapped[bool] = mapped_column(Boolean, default=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class SuiteTestCaseRow(Base):
@@ -155,7 +160,7 @@ class SafetyEventRow(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     run_id: Mapped[str] = mapped_column(String(64), index=True)
     message: Mapped[str] = mapped_column(Text)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class AuditLogRow(Base):
@@ -165,4 +170,4 @@ class AuditLogRow(Base):
     actor: Mapped[str] = mapped_column(String(80), default="system")
     action: Mapped[str] = mapped_column(String(120))
     details: Mapped[str] = mapped_column(Text, default="")
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

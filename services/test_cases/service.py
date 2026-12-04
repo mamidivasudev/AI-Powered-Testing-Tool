@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 
-from database.models.entities import TestCaseRow, TestCaseVersionRow
+from database.models.entities import TestCaseRow, TestCaseVersionRow, utcnow
 from database.repositories.db import DatabaseManager
 
 
 class TestCaseService:
     """Manages persistent test cases and version history in SQLite."""
+
+    __test__ = False  # not a pytest test class
 
     def __init__(self, db: DatabaseManager) -> None:
         self.db = db
@@ -63,6 +64,7 @@ class TestCaseService:
         module: str = "General",
         priority: str = "Medium",
         tags: str = "",
+        description: str | None = None,
     ) -> TestCaseRow:
         with self.db.session() as db:
             tc = db.get(TestCaseRow, test_case_id)
@@ -75,8 +77,10 @@ class TestCaseService:
             tc.expected_results = expected_results.strip()
             tc.priority = priority
             tc.tags = tags.strip()
+            if description is not None:
+                tc.description = description.strip()
             tc.version += 1
-            tc.updated_at = datetime.utcnow()
+            tc.updated_at = utcnow()
             db.add(
                 TestCaseVersionRow(
                     test_case_id=tc.id,

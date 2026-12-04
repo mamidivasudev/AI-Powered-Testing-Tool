@@ -121,6 +121,8 @@ class Goal(BaseModel):
 class TestPlan(BaseModel):
     """Structured plan generated from natural language instructions."""
 
+    __test__ = False  # not a pytest test class
+
     objective: str
     preconditions: list[str] = Field(default_factory=list)
     required_inputs: list[str] = Field(default_factory=list)
@@ -205,4 +207,6 @@ class ExecutionReport(BaseModel):
     failed_requests: list[str] = Field(default_factory=list)
     screenshots: list[str] = Field(default_factory=list)
     failure_analysis: dict[str, Any] | None = None
+    dialogs: list[str] = Field(default_factory=list)
+    trace_path: str = ""
     summary: str = ""

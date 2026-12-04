@@ -12,9 +12,15 @@ from core.models import ObservedElement, PageObservation
 
 
 _INSPECT_SCRIPT = """() => {
-  const selector = 'a, button, input, select, textarea, h1, h2, h3, p, strong, table, dialog, iframe, [role], [data-testid]';
+  // Interactive elements are collected FIRST so long pages full of paragraphs cannot push
+  // buttons/inputs past the element cap. Text/structure elements follow.
+  const interactiveSel = 'a[href], button, input, select, textarea, summary, [contenteditable="true"], [onclick], ' +
+    '[role="button"], [role="link"], [role="checkbox"], [role="radio"], [role="switch"], [role="tab"], ' +
+    '[role="menuitem"], [role="option"], [role="combobox"], [data-testid]';
+  const structureSel = 'h1, h2, h3, p, strong, table, dialog, iframe, label, [role="alert"], [role="status"], [role="dialog"]';
   const collected = [];
   const seen = new Set();
+  const MAX_COLLECT = 300;
 
   function cssPath(el) {
     const parts = [];
@@ -36,22 +42,54 @@ _INSPECT_SCRIPT = """() => {
     return parts.join(' > ');
   }
 
-  function walk(root) {
-    const els = root.querySelectorAll(selector);
+  function walk(root, sel) {
+    const els = root.querySelectorAll(sel);
     for (const el of els) {
+      if (collected.length >= MAX_COLLECT) return;
       if (seen.has(el)) continue;
       seen.add(el);
       collected.push(el);
-      if (el.shadowRoot) {
-        walk(el.shadowRoot);
-      }
-      if (collected.length >= 120) return;
+    }
+    // open shadow roots
+    const hosts = root.querySelectorAll('*');
+    let budget = 3000;
+    for (const h of hosts) {
+      if (budget-- <= 0 || collected.length >= MAX_COLLECT) return;
+      if (h.shadowRoot) walk(h.shadowRoot, sel);
     }
   }
-  walk(document);
+  walk(document, interactiveSel);
+
+  // Clickable non-semantic widgets (div/span/li/img with cursor:pointer and no interactive ancestor)
+  const pointerCandidates = document.querySelectorAll('div, span, li, img, i, svg');
+  let scanned = 0;
+  for (const el of pointerCandidates) {
+    if (collected.length >= MAX_COLLECT || scanned++ > 1500) break;
+    if (seen.has(el)) continue;
+    if (el.closest('a[href], button, [role="button"], [onclick], label')) continue;
+    const st = window.getComputedStyle(el);
+    if (st.cursor === 'pointer' && st.visibility !== 'hidden' && st.display !== 'none') {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0 && r.width < 600 && r.height < 200) {
+        seen.add(el);
+        collected.push(el);
+      }
+    }
+  }
+  walk(document, structureSel);
+
+  // Detect topmost visible modal/dialog so background obscured elements are not clicked
+  const modals = Array.from(document.querySelectorAll('dialog[open], [role="dialog"], [aria-modal="true"]'))
+    .filter(m => {
+      const st = window.getComputedStyle(m);
+      const r = m.getBoundingClientRect();
+      return st.display !== 'none' && st.visibility !== 'hidden' && r.width > 0 && r.height > 0;
+    });
+  const activeModal = modals.length ? modals[modals.length - 1] : null;
 
   const results = [];
   for (const rawEl of collected) {
+    if (activeModal && !activeModal.contains(rawEl)) continue;
     let el = rawEl;
     let tag = el.tagName.toLowerCase();
     const rawStyle = window.getComputedStyle(el);
@@ -83,25 +121,34 @@ _INSPECT_SCRIPT = """() => {
     }
     const childInput = tag === 'label' ? el.querySelector('input[aria-label]') : null;
     const ariaLabel = el.getAttribute('aria-label') || (childInput ? childInput.getAttribute('aria-label') : '') || '';
+    const tr = el.closest('tr');
+    const rowHint = tr && tr.querySelector('td') ? tr.querySelector('td').innerText.trim().split('\\n')[0].slice(0, 30) : '';
     const testId = el.getAttribute('data-testid') || '';
-    const role = el.getAttribute('role') || (tag === 'label' && childInput ? 'switch' : (tag === 'button' ? 'button' : (tag === 'a' ? 'link' : (tag === 'table' ? 'table' : ''))));
+    const role = el.getAttribute('role') || (tag === 'label' && childInput ? 'switch' : (tag === 'button' ? 'button' : (tag === 'a' ? 'link' : (tag === 'table' ? 'table' : (['div','span','li','img','i','svg'].includes(tag) ? 'button' : '')))));
     const text = tag === 'table'
       ? `Table (${el.querySelectorAll('tr').length} rows)`
       : (el.innerText || '').trim().slice(0, 160);
     const placeholder = el.getAttribute('placeholder') || '';
+    const formEl = el.closest('form');
+    const formAction = formEl ? (formEl.getAttribute('action') || '') : '';
     let value = '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select') {
       value = inputType === 'password' ? (el.value ? '***' : '') : String(el.value || '').slice(0, 80);
     }
     const attrs = {};
-    for (const k of ['id', 'name', 'data-testid', 'data-action', 'href', 'type', 'class', 'src']) {
+    for (const k of ['id', 'name', 'data-testid', 'data-action', 'href', 'type', 'class', 'src', 'formaction']) {
       const v = el.getAttribute(k);
       if (v) attrs[k] = v.slice(0, 120);
     }
+    if (formAction) attrs['form-action'] = formAction.slice(0, 160);
+    const baseName = (ariaLabel || label || text || placeholder).slice(0, 100);
+    const accName = (rowHint && baseName && !baseName.toLowerCase().includes(rowHint.toLowerCase()))
+      ? `${baseName} (${rowHint})`
+      : baseName;
     results.push({
       tag,
       role,
-      accessible_name: (ariaLabel || label || text || placeholder).slice(0, 120),
+      accessible_name: accName.slice(0, 120),
       label: label.slice(0, 80),
       placeholder: placeholder.slice(0, 80),
       input_type: inputType,
@@ -112,11 +159,18 @@ _INSPECT_SCRIPT = """() => {
       attributes: attrs,
       css_path: cssPath(el)
     });
-    if (results.length >= 80) break;
+    if (results.length >= 100) break;
   }
-  const bodyText = (document.body ? document.body.innerText : '').trim().slice(0, 1500);
+  const bodyText = activeModal
+    ? ('[ACTIVE MODAL DIALOG] ' + (activeModal.innerText || '')).trim().slice(0, 1500)
+    : (document.body ? document.body.innerText : '').trim().slice(0, 1500);
   return { elements: results, bodyText };
 }"""
+
+
+def _q(value: str) -> str:
+    """Escape a value for use inside a double-quoted CSS attribute selector."""
+    return str(value).replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ")
 
 
 def _build_candidate_locators(raw: dict[str, Any]) -> list[str]:
@@ -124,18 +178,18 @@ def _build_candidate_locators(raw: dict[str, Any]) -> list[str]:
     attrs = raw.get("attributes", {})
     locators: list[str] = []
     if test_id := attrs.get("data-testid"):
-        locators.append(f'[data-testid="{test_id}"]')
+        locators.append(f'[data-testid="{_q(test_id)}"]')
     if (role := raw.get("role")) and (acc := raw.get("accessible_name")) and role in ("button", "link", "switch", "checkbox", "menuitem"):
-        safe_acc = acc.replace('"', '\\"')[:60]
+        safe_acc = _q(acc)[:60]
         locators.append(f'role={role}[name="{safe_acc}"]')
     if el_id := attrs.get("id"):
-        locators.append(f"#{el_id}")
+        locators.append(f'[id="{_q(el_id)}"]')
     if name := attrs.get("name"):
-        locators.append(f'{raw["tag"]}[name="{name}"]')
+        locators.append(f'{raw["tag"]}[name="{_q(name)}"]')
     if placeholder := raw.get("placeholder"):
-        locators.append(f'{raw["tag"]}[placeholder="{placeholder}"]')
+        locators.append(f'{raw["tag"]}[placeholder="{_q(placeholder)}"]')
     if text := raw.get("text"):
-        safe_text = text.replace('"', '\\"')
+        safe_text = _q(" ".join(text.split()))
         if raw["tag"] in ("button", "a", "h1", "h2", "h3", "p"):
             locators.append(f'{raw["tag"]}:has-text("{safe_text[:60]}")')
     if css_path := raw.get("css_path"):

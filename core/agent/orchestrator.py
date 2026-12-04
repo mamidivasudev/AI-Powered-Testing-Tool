@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import threading
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from ai.analysis.failure_analyzer import FailureAnalyzer
+from ai.analysis.self_healer import SelfHealer
 from ai.ollama.client import OllamaClient, OllamaError
-from config.settings import AppSettings, REPORTS_DIR, SCREENSHOTS_DIR
+from ai.vision.analyzer import VisionAnalyzer
+from config.settings import AppSettings, REPORTS_DIR, SCREENSHOTS_DIR, TRACES_DIR
 from core.approvals.intervention import (
     HumanInterventionManager,
     InterventionOutcome,
@@ -41,7 +45,7 @@ from core.observation.challenge_detector import ChallengeDetector
 from core.observation.dom_observer import DOMObserver
 from core.planner.planner import TestPlanner
 from core.safety.policy import SafetyPolicyEngine
-from core.tools.registry import ToolRegistry
+from core.tools.registry import ToolRegistry, tool_call_json_schema
 
 
 _SYSTEM_PROMPT = """You are RecordOnce AI, an autonomous QA testing agent.
@@ -56,7 +60,9 @@ CRITICAL RULES:
 5. Never repeat an action that already succeeded on the same page state.
 6. Never click password-visibility toggle buttons (e.g. eye icons). Always click the actual submit/Login button before waiting for or verifying the next page.
 7. Once the expected outcome is visible on the page, call "verify_text" (omit element_ref to check visible page text, or pass the matching element_ref) and then "finish_test". If the page shows a loading state (e.g. "Logging in...", "Loading..."), call "wait_for_text" with the expected text first.
-8. Available tools:
+8. Use ONLY the tool names listed below. navigate accepts absolute or page-relative URLs on authorized hosts.
+9. If a previous step failed, read its "result"/"hint" in recent_history and choose a different, valid action.
+10. Available tools:
 """
 
 
@@ -78,6 +84,16 @@ class AgentOrchestrator:
         self.challenge_detector = ChallengeDetector()
         self.assertions = AssertionEngine()
         self.tools = ToolRegistry()
+        self._schema_ok = self._client_accepts_schema(self.ollama)
+
+    @staticmethod
+    def _client_accepts_schema(client: Any) -> bool:
+        """Structured output is used when the client's chat_json supports a `schema` argument."""
+        try:
+            params = inspect.signature(client.chat_json).parameters
+        except (TypeError, ValueError):
+            return False
+        return "schema" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
 
     def _log(self, msg: str, secrets: dict[str, str] | None = None) -> None:
         safe = SafetyPolicyEngine.mask_secrets(msg, secrets or {})
@@ -90,6 +106,8 @@ class AgentOrchestrator:
         tracker: GoalTracker,
         history: list[dict[str, Any]],
         secrets: dict[str, str],
+        tabs: list[dict[str, Any]] | None = None,
+        visual_hint: str = "",
     ) -> list[dict[str, str]]:
         compact_elements = [
             {
@@ -103,7 +121,7 @@ class AgentOrchestrator:
                 "value": "***" if e.input_type == "password" and e.value else e.value[:40],
                 "enabled": e.enabled,
             }
-            for e in observation.elements[:50]
+            for e in observation.elements[:60]
         ]
         user_payload = {
             "objective": plan.objective,
@@ -117,11 +135,46 @@ class AgentOrchestrator:
             },
             "recent_history": history[-8:],
         }
+        if tabs and len(tabs) > 1:
+            user_payload["open_tabs"] = [
+                {"index": t["index"], "url": t["url"], "title": t["title"], "active": t["active"]} for t in tabs
+            ]
+        if visual_hint:
+            user_payload["visual_hint_unverified"] = visual_hint
         tool_list = json.dumps(self.tools.describe_tools())
         return [
             {"role": "system", "content": _SYSTEM_PROMPT + tool_list},
             {"role": "user", "content": json.dumps(user_payload)},
         ]
+
+    def _observe(self, browser: BrowserEngine, retries: int = 3) -> PageObservation:
+        """Observe the page, retrying when a navigation destroys the JS execution context."""
+        last_exc: Exception | None = None
+        for attempt in range(retries):
+            try:
+                target = browser.active_target
+                if hasattr(target, "is_detached") and target.is_detached():  # iframe went away
+                    browser._active_frame = None
+                    target = browser.page
+                return self.observer.observe(target, browser.console_errors, browser.failed_requests)
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+                if attempt == retries - 1:
+                    break
+                try:
+                    browser.page.wait_for_load_state("domcontentloaded", timeout=3000)
+                except Exception:  # noqa: BLE001
+                    pass
+                time.sleep(0.3)
+        assert last_exc is not None
+        raise last_exc
+
+    @staticmethod
+    def _page_path(url: str) -> str:
+        try:
+            return urlsplit(url).path or "/"
+        except ValueError:
+            return url
 
     def _evaluate_pending_goals(
         self,
@@ -129,16 +182,61 @@ class AgentOrchestrator:
         browser: BrowserEngine,
         observation: PageObservation,
         assertion_outcomes: list[AssertionOutcome],
+        baseline_ids: set[str] | None = None,
+        initial_fp: str = "",
     ) -> None:
+        """Record PASSED plan assertions. A goal that was already satisfied before any action only
+        counts once the page state has actually changed (otherwise it proves nothing)."""
+        baseline_ids = baseline_ids or set()
         for goal in tracker.goals:
             if goal.status in (GoalStatus.COMPLETED, GoalStatus.SKIPPED):
                 continue
             if goal.assertion is None:
                 continue
+            if goal.goal_id in baseline_ids and observation.fingerprint == initial_fp:
+                continue
             outcome = self.assertions.evaluate(goal.assertion, browser, observation)
             if outcome.passed:
                 assertion_outcomes.append(outcome)
                 tracker.record_assertion_outcome(outcome)
+
+    def _self_heal_hint(
+        self, arguments: dict[str, Any], observation: PageObservation, browser: BrowserEngine
+    ) -> str:
+        """Suggest a replacement element when a tool failed on a ref (never auto-applied)."""
+        try:
+            ref = arguments.get("element_ref")
+            el = next((e for e in observation.elements if e.ref == ref), None)
+            if el is None:
+                return ""
+            label = el.text or el.accessible_name or el.placeholder or el.attributes.get("id", "")
+            if not label:
+                return ""
+            fresh = self._observe(browser)
+            sug = SelfHealer().suggest(label, fresh, preferred_tag=el.tag)
+            if sug is None:
+                return ""
+            return (
+                f"Self-heal suggestion (unverified): '{label[:40]}' may now be ref {sug.suggested_ref} "
+                f"({sug.matched_text[:40]!r}, confidence {sug.confidence}). Refs are re-numbered on every observation."
+            )
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _vision_hint(self, browser: BrowserEngine, run_id: str) -> str:
+        """Optional visual description (unverified) when the DOM approach keeps failing."""
+        try:
+            shot = browser.screenshot(SCREENSHOTS_DIR / f"{run_id}_vision.png")
+            if not shot:
+                return ""
+            res = VisionAnalyzer(self.settings.ollama).analyze_screenshot(
+                Path(shot),
+                "Describe blocking overlays, dialogs, visible error messages and the main interactive controls.",
+            )
+            errs = "; ".join(res.visible_errors[:3])
+            return f"{res.summary[:300]}" + (f" | visible errors: {errs}" if errs else "")
+        except Exception:  # noqa: BLE001
+            return ""
 
     def run(
         self,
@@ -162,24 +260,54 @@ class AgentOrchestrator:
         pause_event = pause_event or threading.Event()
         emit = event_callback or (lambda _: None)
         safety = SafetyPolicyEngine(self.settings.execution)
-        approvals = ApprovalManager(approval_callback)
+        safety.pin_target(url)
+        loop_detector = LoopDetector(self.settings.execution)
+
+        def _timed(callback):  # type: ignore[no-untyped-def]
+            """Wrap a human-facing callback so waiting for the person is not charged to the time budget."""
+            if callback is None:
+                return None
+
+            def wrapper(req):  # type: ignore[no-untyped-def]
+                t0 = time.monotonic()
+                try:
+                    return callback(req)
+                finally:
+                    loop_detector.exclude_time(time.monotonic() - t0)
+
+            return wrapper
+
+        approvals = ApprovalManager(_timed(approval_callback))
         interventions = HumanInterventionManager(
-            callback=intervention_callback,
+            callback=_timed(intervention_callback),
             default_timeout_sec=intervention_timeout_sec,
         )
         session_store = SessionStore() if session_name else None
         storage_state_path = session_store.path_for(session_name) if (session_store and session_name) else None
-        loop_detector = LoopDetector(self.settings.execution)
 
-        active_plan = plan or self.planner.build_plan(objective, url, expected_results)
+        active_plan = plan or (
+            self.planner.build_plan(objective, url, expected_results)
+            if expected_results
+            else self.planner.build_plan_with_ai(objective, url, expected_results, self.ollama)
+        )
         tracker = GoalTracker(active_plan.goals)
         steps: list[ExecutionStepRecord] = []
         assertion_outcomes: list[AssertionOutcome] = []
         screenshots: list[str] = []
         ai_requests = 0
         history: list[dict[str, Any]] = []
+        browser: BrowserEngine | None = None
+        final: dict[str, Any] = {"status": None}
 
         def build_report(status: ExecutionStatus, summary: str) -> ExecutionReport:
+            final["status"] = status
+            trace_file = ""
+            if (
+                browser is not None
+                and self.settings.execution.record_trace
+                and status != ExecutionStatus.PASS
+            ):
+                trace_file = str(TRACES_DIR / f"{run_id}.zip")
             report = ExecutionReport(
                 run_id=run_id,
                 objective=active_plan.objective,
@@ -195,11 +323,14 @@ class AgentOrchestrator:
                 steps=steps,
                 safety_events=safety.safety_events,
                 intervention_events=[e.model_dump() for e in interventions.events],
-                console_errors=browser.console_errors if "browser" in locals() else [],
-                failed_requests=browser.failed_requests if "browser" in locals() else [],
-                screenshots=screenshots,
+                console_errors=browser.console_errors if browser else [],
+                failed_requests=browser.failed_requests if browser else [],
+                dialogs=list(browser.dialogs) if browser else [],
+                screenshots=[s for s in screenshots if s],
+                trace_path=trace_file,
                 summary=summary,
             )
+            final["trace"] = trace_file
             if status in (ExecutionStatus.FAIL, ExecutionStatus.ERROR, ExecutionStatus.INCOMPLETE):
                 try:
                     analysis = FailureAnalyzer(self.ollama).analyze(report, use_ai=False)
@@ -224,6 +355,14 @@ class AgentOrchestrator:
             storage_state_path=storage_state_path,
         )
 
+        def pass_report(summary: str) -> ExecutionReport:
+            if session_store and session_name and browser is not None and browser._context is not None:
+                session_store.save_context_state(browser._context, session_name)
+            shot = browser.screenshot(SCREENSHOTS_DIR / f"{run_id}_pass.png") if browser else ""
+            if shot:
+                screenshots.append(shot)
+            return build_report(ExecutionStatus.PASS, summary)
+
         try:
             browser.start()
             self._log(f"Browser started. Navigating to {url}", secrets)
@@ -233,12 +372,28 @@ class AgentOrchestrator:
 
             action_performed = False
             ai_error_streak = 0
+            consecutive_failures = 0
+            ai_verified_pass = False
+            visual_hint = ""
             resolved_challenges: set[str] = set()
 
+            # Goals whose assertion already holds BEFORE any action prove nothing on their own.
+            initial_obs = self._observe(browser)
+            initial_fp = initial_obs.fingerprint
+            baseline_ids: set[str] = set()
+            for g in tracker.goals:
+                if g.assertion is not None and self.assertions.evaluate(g.assertion, browser, initial_obs).passed:
+                    baseline_ids.add(g.goal_id)
+
+            max_failures = self.settings.execution.max_consecutive_failures
+
             while True:
-                while pause_event.is_set() and not stop_event.is_set():
+                if pause_event.is_set() and not stop_event.is_set():
                     emit({"type": "status", "text": "Paused by user..."})
-                    time.sleep(0.2)
+                    paused_at = time.monotonic()
+                    while pause_event.is_set() and not stop_event.is_set():
+                        time.sleep(0.2)
+                    loop_detector.exclude_time(time.monotonic() - paused_at)
 
                 if stop_event.is_set():
                     self._log("Execution cancelled by user.", secrets)
@@ -250,7 +405,8 @@ class AgentOrchestrator:
 
                 # Check for CAPTCHA / OTP / MFA / expired session before AI decision
                 challenge = self.challenge_detector.detect(browser.page)
-                if challenge.detected and challenge.challenge_type not in resolved_challenges:
+                challenge_key = f"{challenge.challenge_type}:{self._page_path(browser.page.url)}"
+                if challenge.detected and challenge_key not in resolved_challenges:
                     itype = (
                         InterventionType.OTP_MFA
                         if challenge.challenge_type == "otp_mfa"
@@ -271,7 +427,7 @@ class AgentOrchestrator:
                         details=challenge.challenge_type,
                     )
                     if outcome == InterventionOutcome.COMPLETED:
-                        resolved_challenges.add(challenge.challenge_type)
+                        resolved_challenges.add(challenge_key)
                         emit({"type": "timeline", "text": f"Human completed {itype.value}", "status": "done"})
                     elif outcome == InterventionOutcome.BLOCKED or itype == InterventionType.CAPTCHA:
                         return build_report(
@@ -284,30 +440,47 @@ class AgentOrchestrator:
                             f"Human intervention {outcome.value}: {challenge.details}",
                         )
 
-                observation = self.observer.observe(
-                    browser.active_target, browser.console_errors, browser.failed_requests
-                )
+                observation = self._observe(browser)
+                if action_performed and any(
+                    "logging in" in (e.text or "").lower() or "please wait" in (e.text or "").lower()
+                    for e in observation.elements
+                ):
+                    for _ in range(20):
+                        time.sleep(0.2)
+                        next_obs = self._observe(browser)
+                        if next_obs.fingerprint != observation.fingerprint and not any(
+                            "logging in" in (e.text or "").lower()
+                            for e in next_obs.elements
+                        ):
+                            observation = next_obs
+                            break
 
                 # Deterministic auto-completion check after at least 1 action
                 if action_performed and tracker.goals:
-                    self._evaluate_pending_goals(tracker, browser, observation, assertion_outcomes)
-                    if tracker.all_mandatory_completed():
-                        if session_store and session_name and browser._context is not None:
-                            session_store.save_context_state(browser._context, session_name)
-                        shot = browser.screenshot(SCREENSHOTS_DIR / f"{run_id}_pass.png")
-                        screenshots.append(shot)
+                    self._evaluate_pending_goals(
+                        tracker, browser, observation, assertion_outcomes, baseline_ids, initial_fp
+                    )
+                    if tracker.all_mandatory_completed() and any(g.assertion is not None for g in tracker.goals):
                         self._log("PASS: All mandatory goals and assertions satisfied.", secrets)
-                        return build_report(
-                            ExecutionStatus.PASS,
-                            "All mandatory goals and deterministic assertions passed.",
-                        )
+                        return pass_report("All mandatory goals and deterministic assertions passed.")
 
                 # DECIDE via Ollama
                 emit({"type": "status", "text": f"Analyzing page ({len(observation.elements)} elements)..."})
-                messages = self._build_ai_messages(active_plan, observation, tracker, history, secrets)
+                messages = self._build_ai_messages(
+                    active_plan,
+                    observation,
+                    tracker,
+                    history,
+                    secrets,
+                    tabs=browser.list_tabs(),
+                    visual_hint=visual_hint,
+                )
                 try:
                     ai_requests += 1
-                    raw_decision = self.ollama.chat_json(messages)
+                    if self._schema_ok:
+                        raw_decision = self.ollama.chat_json(messages, schema=tool_call_json_schema())
+                    else:
+                        raw_decision = self.ollama.chat_json(messages)
                     ai_error_streak = 0
                 except OllamaError as exc:
                     ai_error_streak += 1
@@ -337,7 +510,8 @@ class AgentOrchestrator:
                     tool_name, arguments, observation.fingerprint
                 ):
                     shot = browser.screenshot(SCREENSHOTS_DIR / f"{run_id}_incomplete.png")
-                    screenshots.append(shot)
+                    if shot:
+                        screenshots.append(shot)
                     self._log(f"INCOMPLETE: {loop_reason}", secrets)
                     return build_report(ExecutionStatus.INCOMPLETE, loop_reason)
 
@@ -351,7 +525,7 @@ class AgentOrchestrator:
                     screenshot_dir=SCREENSHOTS_DIR,
                     approvals=approvals,
                 )
-                if "screenshot" in result.data:
+                if result.data.get("screenshot"):
                     screenshots.append(result.data["screenshot"])
 
                 masked_args = SafetyPolicyEngine.mask_secrets(arguments, secrets)
@@ -365,14 +539,27 @@ class AgentOrchestrator:
                     url=observation.url,
                 )
                 steps.append(step_record)
-                history.append(
-                    {
-                        "step": step_record.step_number,
-                        "tool": tool_name,
-                        "args": masked_args,
-                        "result": step_record.result_summary,
-                    }
-                )
+                history_entry: dict[str, Any] = {
+                    "step": step_record.step_number,
+                    "tool": tool_name,
+                    "args": masked_args,
+                    "result": step_record.result_summary,
+                }
+
+                is_verify = tool_name in ("verify_text", "verify_element", "verify_url", "verify_table")
+                if result.success:
+                    consecutive_failures = 0
+                    visual_hint = ""
+                elif not result.blocked and not is_verify:
+                    consecutive_failures += 1
+                    if hint := self._self_heal_hint(arguments, observation, browser):
+                        history_entry["hint"] = hint
+                        self._log(hint, secrets)
+                    if self.settings.ollama.enable_vision and consecutive_failures >= 2 and not visual_hint:
+                        ai_requests += 1
+                        visual_hint = self._vision_hint(browser, run_id)
+                history.append(history_entry)
+
                 self._log(
                     f"Step {step_record.step_number}: {tool_name} -> {step_record.result_summary}",
                     secrets,
@@ -399,6 +586,12 @@ class AgentOrchestrator:
                 if result.blocked:
                     return build_report(ExecutionStatus.BLOCKED, result.message)
 
+                if consecutive_failures >= max_failures:
+                    return build_report(
+                        ExecutionStatus.INCOMPLETE,
+                        f"{consecutive_failures} consecutive failed actions; last: {step_record.result_summary}",
+                    )
+
                 if tool_name == "stop_test":
                     return build_report(ExecutionStatus.INCOMPLETE, result.message)
 
@@ -416,59 +609,82 @@ class AgentOrchestrator:
                     "switch_tab",
                     "switch_frame",
                     "clear_input",
-                ):
+                ) and result.success:
                     action_performed = True
 
-                # Deterministic verification handling
+                # Model-selected verification: informative, NEVER decisive on its own.
+                # A wrong/premature/paraphrased verify_* must not fail the test; only the plan's
+                # assertions decide PASS/FAIL. Failed AI checks stay visible in the step log + history.
                 if tool_name in ("verify_text", "verify_element", "verify_url"):
                     raw_outcome = result.data.get("assertion_outcome")
                     if raw_outcome:
                         outcome = AssertionOutcome(**raw_outcome)
-                        assertion_outcomes.append(outcome)
-                        if not outcome.passed:
-                            shot = browser.screenshot(SCREENSHOTS_DIR / f"{run_id}_fail.png")
-                            screenshots.append(shot)
-                            return build_report(
-                                ExecutionStatus.FAIL,
-                                f"Assertion failed: {outcome.evidence}",
-                            )
-                    # Check if all mandatory goals are now satisfied
-                    post_obs = self.observer.observe(
-                        browser.active_target, browser.console_errors, browser.failed_requests
+                        if outcome.passed:
+                            assertion_outcomes.append(outcome)
+                            ai_verified_pass = True
+                    post_obs = self._observe(browser)
+                    self._evaluate_pending_goals(
+                        tracker, browser, post_obs, assertion_outcomes, baseline_ids, initial_fp
                     )
-                    self._evaluate_pending_goals(tracker, browser, post_obs, assertion_outcomes)
-                    if tracker.all_mandatory_completed():
-                        if session_store and session_name and browser._context is not None:
-                            session_store.save_context_state(browser._context, session_name)
-                        shot = browser.screenshot(SCREENSHOTS_DIR / f"{run_id}_pass.png")
-                        screenshots.append(shot)
-                        return build_report(
-                            ExecutionStatus.PASS,
-                            "All mandatory goals and deterministic assertions passed.",
-                        )
+                    if (
+                        action_performed
+                        and tracker.all_mandatory_completed()
+                        and any(g.assertion is not None for g in tracker.goals)
+                    ):
+                        return pass_report("All mandatory goals and deterministic assertions passed.")
 
                 if tool_name == "finish_test":
-                    post_obs = self.observer.observe(
-                        browser.active_target, browser.console_errors, browser.failed_requests
+                    post_obs = self._observe(browser)
+                    self._evaluate_pending_goals(
+                        tracker, browser, post_obs, assertion_outcomes, baseline_ids, initial_fp
                     )
-                    self._evaluate_pending_goals(tracker, browser, post_obs, assertion_outcomes)
-                    if tracker.all_mandatory_completed():
-                        return build_report(
-                            ExecutionStatus.PASS,
-                            "All mandatory goals satisfied at finish_test.",
-                        )
-                    # Never return false PASS!
-                    for g in tracker.goals:
-                        if g.status != GoalStatus.COMPLETED and g.assertion is not None:
-                            out = self.assertions.evaluate(g.assertion, browser, post_obs)
-                            assertion_outcomes.append(out)
-                            tracker.record_assertion_outcome(out)
+                    assertion_goals = [
+                        g for g in tracker.goals if g.assertion is not None and g.status != GoalStatus.SKIPPED
+                    ]
+                    unresolved_baseline: list[str] = []
+                    for g in assertion_goals:
+                        if g.status == GoalStatus.COMPLETED:
+                            continue
+                        if g.goal_id in baseline_ids and post_obs.fingerprint == initial_fp:
+                            unresolved_baseline.append(g.goal_id)
+                            continue
+                        out = self.assertions.evaluate(g.assertion, browser, post_obs)  # type: ignore[arg-type]
+                        assertion_outcomes.append(out)
+                        tracker.record_assertion_outcome(out)
+
                     if tracker.has_failed():
                         shot = browser.screenshot(SCREENSHOTS_DIR / f"{run_id}_fail.png")
-                        screenshots.append(shot)
+                        if shot:
+                            screenshots.append(shot)
                         return build_report(
                             ExecutionStatus.FAIL,
                             "Required expected outcome not satisfied.",
+                        )
+
+                    if assertion_goals and all(g.status == GoalStatus.COMPLETED for g in assertion_goals):
+                        # Only now may assertion-less step goals be closed: the verified outcome backs them.
+                        for g in tracker.goals:
+                            if g.assertion is None and g.status in (GoalStatus.PENDING, GoalStatus.IN_PROGRESS):
+                                tracker.complete_goal(g.goal_id, "Completed during execution", "finish_test")
+                        if tracker.all_mandatory_completed():
+                            return pass_report("All mandatory goals satisfied at finish_test.")
+
+                    if not assertion_goals:
+                        if ai_verified_pass:
+                            return build_report(
+                                ExecutionStatus.REVIEW_REQUIRED,
+                                "No predefined expected result. AI-selected checks passed but need human review.",
+                            )
+                        return build_report(
+                            ExecutionStatus.INCOMPLETE,
+                            "finish_test called but nothing was verified (no expected result and no passed check). "
+                            "Provide an expected result.",
+                        )
+                    if unresolved_baseline:
+                        return build_report(
+                            ExecutionStatus.INCOMPLETE,
+                            "Expected result was already present before any action and the page never changed, "
+                            "so it does not prove the objective.",
                         )
                     return build_report(
                         ExecutionStatus.INCOMPLETE,
@@ -479,4 +695,5 @@ class AgentOrchestrator:
             self._log(f"ERROR: {exc}", secrets)
             return build_report(ExecutionStatus.ERROR, f"Execution error: {exc}")
         finally:
-            browser.close()
+            keep_trace = final.get("status") not in (None, ExecutionStatus.PASS) and final.get("trace")
+            browser.close(Path(final["trace"]) if keep_trace else None)

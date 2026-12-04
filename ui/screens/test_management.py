@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
+
+from PySide6.QtCore import QObject, Signal
 
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -25,7 +28,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from config.settings import REPORTS_DIR
+from config.settings import AppSettings, REPORTS_DIR
+from core.agent.orchestrator import AgentOrchestrator
 from core.credentials.manager import CredentialManager
 from core.models import ExecutionReport
 from database.repositories.db import DatabaseManager
@@ -188,13 +192,35 @@ class TestCasesScreen(QWidget):
             self.on_load_in_runner(tc.url, tc.instruction, tc.expected_results)
 
 
+class _SuiteSignals(QObject):
+    case_done = Signal(str)
+    finished = Signal(str)
+
+
 class TestSuitesScreen(QWidget):
     """Group Test Cases into Test Suites."""
 
-    def __init__(self, db: DatabaseManager, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        db: DatabaseManager,
+        parent: QWidget | None = None,
+        settings: AppSettings | None = None,
+        on_run_finished: Callable[[], None] | None = None,
+    ) -> None:
         super().__init__(parent)
+        self.db = db
+        self.settings = settings or AppSettings()
+        self.on_run_finished = on_run_finished
         self.tc_svc = TestCaseService(db)
         self.suite_svc = TestSuiteService(db)
+        self.ds_svc = DatasetService(db)
+        self.cred_mgr = CredentialManager(db)
+        self._stop_event = threading.Event()
+        self._worker: threading.Thread | None = None
+        self._suite_ids: list[int] = []
+        self._signals = _SuiteSignals()
+        self._signals.case_done.connect(self._on_case_done)
+        self._signals.finished.connect(self._on_suite_finished)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 14, 20, 14)
@@ -212,6 +238,38 @@ class TestSuitesScreen(QWidget):
         ref_btn.setObjectName("SecondaryButton")
         ref_btn.clicked.connect(self.refresh)
         left_lay.addWidget(ref_btn)
+
+        # ---- Run options (suites can now be executed from the UI)
+        left_lay.addWidget(QLabel("Run selected suite"))
+        self.run_cred_combo = QComboBox()
+        self.run_ds_combo = QComboBox()
+        self.run_hosts = QLineEdit()
+        self.run_hosts.setPlaceholderText("Extra allowed hosts, comma separated (e.g. qa.mycompany.com)")
+        self.run_url = QLineEdit()
+        self.run_url.setPlaceholderText("Default URL for cases that have none")
+        self.run_headless = QCheckBox("Headless")
+        left_lay.addWidget(QLabel("Credential (keyring):"))
+        left_lay.addWidget(self.run_cred_combo)
+        left_lay.addWidget(QLabel("Dataset (run each case once per row):"))
+        left_lay.addWidget(self.run_ds_combo)
+        left_lay.addWidget(self.run_url)
+        left_lay.addWidget(self.run_hosts)
+        left_lay.addWidget(self.run_headless)
+        run_row = QHBoxLayout()
+        self.run_btn = QPushButton("Run Suite")
+        self.run_btn.setObjectName("PrimaryButton")
+        self.run_btn.clicked.connect(self._run_suite)
+        self.stop_btn = QPushButton("Stop")
+        self.stop_btn.setObjectName("DangerButton")
+        self.stop_btn.setEnabled(False)
+        self.stop_btn.clicked.connect(self._stop_suite)
+        run_row.addWidget(self.run_btn, stretch=3)
+        run_row.addWidget(self.stop_btn, stretch=1)
+        left_lay.addLayout(run_row)
+        self.run_log = QTextEdit()
+        self.run_log.setReadOnly(True)
+        self.run_log.setMaximumHeight(110)
+        left_lay.addWidget(self.run_log)
         cols.addWidget(left_card, stretch=1)
 
         right_card, right_lay = make_card("Create Suite")
@@ -238,14 +296,95 @@ class TestSuitesScreen(QWidget):
 
     def refresh(self) -> None:
         self.suite_list.clear()
+        self._suite_ids = []
         for s in self.suite_svc.list_suites():
             cases = self.suite_svc.get_suite_cases(s.id)
+            self._suite_ids.append(s.id)
             self.suite_list.addItem(f"{s.name} ({len(cases)} cases, stop_on_failure={s.stop_on_failure})")
+        self.run_cred_combo.clear()
+        self.run_cred_combo.addItem("(none)", "")
+        try:
+            for c in self.cred_mgr.list_aliases():
+                self.run_cred_combo.addItem(c.alias, c.alias)
+        except Exception:  # noqa: BLE001
+            pass
+        self.run_ds_combo.clear()
+        self.run_ds_combo.addItem("(no dataset)", None)
+        for ds in self.ds_svc.list_datasets():
+            self.run_ds_combo.addItem(ds.name, ds)
         self.cases_list.clear()
         for tc in self.tc_svc.list_all():
             item = QListWidgetItem(f"{tc.id}: {tc.name}")
             item.setData(256, tc.id)
             self.cases_list.addItem(item)
+
+    # ------------------------------------------------------------------ run
+    def _run_suite(self) -> None:
+        row = self.suite_list.currentRow()
+        if row < 0 or row >= len(self._suite_ids):
+            QMessageBox.warning(self, "No suite", "Select a suite in the list first.")
+            return
+        if self._worker is not None and self._worker.is_alive():
+            return
+        suite_id = self._suite_ids[row]
+        run_settings = AppSettings(
+            ollama=self.settings.ollama.model_copy(), execution=self.settings.execution.model_copy()
+        )
+        run_settings.execution.headless = self.run_headless.isChecked()
+        extra = [h.strip() for h in self.run_hosts.text().split(",") if h.strip()]
+        run_settings.execution.allowed_hosts = list(dict.fromkeys(run_settings.execution.allowed_hosts + extra))
+        default_url = self.run_url.text().strip()
+        secrets: dict[str, str] = {}
+        alias = self.run_cred_combo.currentData() or ""
+        if alias:
+            try:
+                secrets = self.cred_mgr.get_secrets_for_alias(alias)
+            except Exception as exc:  # noqa: BLE001
+                QMessageBox.warning(self, "Credential error", str(exc))
+                return
+        ds = self.run_ds_combo.currentData()
+        rows = self.ds_svc.get_rows(ds) if ds is not None else None
+
+        self._stop_event.clear()
+        self.run_log.clear()
+        self.run_btn.setEnabled(False)
+        self.stop_btn.setEnabled(True)
+
+        def worker() -> None:
+            try:
+                orch = AgentOrchestrator(settings=run_settings)
+                reports = self.suite_svc.run_suite(
+                    suite_id,
+                    orch,
+                    default_url=default_url,
+                    secrets=secrets,
+                    dataset_rows=rows,
+                    stop_event=self._stop_event,
+                    on_case_done=lambda tc, rep: self._signals.case_done.emit(
+                        f"{tc.name}: {rep.status.value} - {rep.summary}"
+                    ),
+                )
+                passed = sum(1 for r in reports if r.status.value == "PASS")
+                self._signals.finished.emit(f"Suite finished: {passed}/{len(reports)} passed")
+            except Exception as exc:  # noqa: BLE001
+                self._signals.finished.emit(f"Suite error: {exc}")
+
+        self._worker = threading.Thread(target=worker, daemon=True)
+        self._worker.start()
+
+    def _stop_suite(self) -> None:
+        self._stop_event.set()
+        self.run_log.append("Stopping after the current case...")
+
+    def _on_case_done(self, text: str) -> None:
+        self.run_log.append(text)
+
+    def _on_suite_finished(self, text: str) -> None:
+        self.run_log.append(text)
+        self.run_btn.setEnabled(True)
+        self.stop_btn.setEnabled(False)
+        if self.on_run_finished:
+            self.on_run_finished()
 
     def _create_suite(self) -> None:
         name = self.suite_name.text().strip()

@@ -25,26 +25,42 @@ class DatasetService:
     def parse_file(file_path: Path) -> tuple[str, list[dict[str, Any]]]:
         suffix = file_path.suffix.lower()
         if suffix == ".json":
-            data = json.loads(file_path.read_text(encoding="utf-8"))
-            if not isinstance(data, list):
+            data = json.loads(file_path.read_text(encoding="utf-8-sig"))
+            if not isinstance(data, list) or not all(isinstance(r, dict) for r in data):
                 raise ValueError("JSON dataset must be a list of objects")
             return "json", [dict(row) for row in data]
 
         if suffix == ".csv":
             with file_path.open("r", encoding="utf-8-sig", newline="") as f:
-                reader = csv.DictReader(f)
-                return "csv", [dict(row) for row in reader]
+                reader = csv.DictReader(f, restval="")
+                rows_csv = []
+                for row in reader:
+                    # DictReader stores surplus cells under key None; drop them, normalise None -> ""
+                    rows_csv.append({str(k).strip(): ("" if v is None else v) for k, v in row.items() if k is not None})
+                return "csv", rows_csv
 
         if suffix in (".xlsx", ".xlsm"):
             wb = load_workbook(filename=file_path, read_only=True, data_only=True)
             ws = wb.active
             rows_iter = ws.iter_rows(values_only=True)
-            headers = [str(h).strip() if h is not None else "" for h in next(rows_iter)]
+            try:
+                header_row = next(rows_iter)
+            except StopIteration:
+                wb.close()
+                raise ValueError("Excel dataset is empty (no header row)") from None
+            headers = [str(h).strip() if h is not None else "" for h in header_row]
             rows: list[dict[str, Any]] = []
             for raw in rows_iter:
                 if all(v is None for v in raw):
                     continue
-                rows.append({headers[i]: ("" if raw[i] is None else raw[i]) for i in range(len(headers))})
+                rows.append(
+                    {
+                        headers[i]: ("" if i >= len(raw) or raw[i] is None else raw[i])
+                        for i in range(len(headers))
+                        if headers[i]  # skip columns without a header
+                    }
+                )
+            wb.close()
             return "excel", rows
 
         raise ValueError(f"Unsupported dataset format: {suffix}")
@@ -79,5 +95,5 @@ class DatasetService:
         out = out.replace("{{TIMESTAMP}}", datetime.now().strftime("%Y%m%d%H%M%S"))
         out = out.replace("{{UNIQUE_ID}}", uuid4().hex[:8])
         for k, v in row.items():
-            out = out.replace(f"{{{{{k}}}}}", str(v))
+            out = out.replace(f"{{{{{k}}}}}", "" if v is None else str(v))
         return out

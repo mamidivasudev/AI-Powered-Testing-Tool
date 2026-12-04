@@ -4,7 +4,7 @@ Last Updated: 2026-12-03
 Current Phase: **Phase 5 — Advanced AI (Implemented)**
 
 ## Completed Modules (Phase 1)
-- **Configuration (`config/settings.py`)**: Ollama config (`http://10.10.10.66:8085/`, `qwen2.5:7b`, `qwen2.5vl:7b`, `nomic-embed-text`), execution/safety bounds, storage directory management.
+- **Configuration (`config/settings.py`)**: Ollama config (`http://<your-ollama-host>:11434/`, `qwen2.5:7b`, `qwen2.5vl:7b`, `nomic-embed-text`), execution/safety bounds, storage directory management.
 - **Core Domain Models (`core/models.py`)**: Pydantic v2 models for `ExecutionStatus`, `GoalStatus`, `AssertionType`, `ObservedElement`, `PageObservation`, `TestPlan`, `ToolCallRequest`, `ToolExecutionResult`, and `ExecutionReport`.
 - **Ollama Client (`ai/ollama/client.py`)**: `/api/tags` model listing, health check, `/api/chat` JSON mode with fence stripping, timeout/connection/response exception hierarchy.
 - **Playwright Browser Engine (`core/browser/engine.py`)**: Isolated Chromium context, service-worker blocking, download blocking, URL route validation, console error & failed request capture, unique-locator enforcement.
@@ -57,7 +57,7 @@ Current Phase: **Phase 5 — Advanced AI (Implemented)**
 
 ## Test Results
 - `pytest -v` (Phases 1–5 + CAPTCHA/Intervention/Session tests): **31 passed in 67.37s**.
-- Live Ollama E2E (`app.py --cli --demo --headless` against `http://10.10.10.66:8085/` with `qwen2.5:7b`): Login **PASS** (`18.92s`, `3` actions) & Multi-page HMS Patient Registration **PASS** (`47.83s`, `12` actions).
+- Live Ollama E2E (`app.py --cli --demo --headless` against `http://<your-ollama-host>:11434/` with `qwen2.5:7b`): Login **PASS** (`18.92s`, `3` actions) & Multi-page HMS Patient Registration **PASS** (`47.83s`, `12` actions).
 
 ## Known Limitations
 - Phase 1 restricts target URLs to `localhost` / `127.0.0.1` by default (`ExecutionConfig.allowed_hosts`).
@@ -71,3 +71,7 @@ Current Phase: **Phase 5 — Advanced AI (Implemented)**
 
 ## Next Development Tasks
 1. Begin **Phase 6 — Advanced Testing** (controlled API testing, read-only database validation, scheduler, regression testing).
+
+
+## Review fixes (Dec 2026)
+See README for the new status/safety semantics. Added tests: tests/unit/test_review_fixes.py, tests/integration/test_review_fixes_agent.py.

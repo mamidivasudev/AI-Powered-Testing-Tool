@@ -31,6 +31,18 @@ class OllamaClient:
 
     def __init__(self, config: OllamaConfig | None = None) -> None:
         self.config = config or OllamaConfig()
+        self._http: httpx.Client | None = None
+
+    def _client(self) -> httpx.Client:
+        """Reuse one connection pool instead of opening a new connection per request."""
+        if self._http is None or self._http.is_closed:
+            self._http = httpx.Client(timeout=self.config.request_timeout_sec)
+        return self._http
+
+    def close(self) -> None:
+        if self._http is not None:
+            self._http.close()
+            self._http = None
 
     @property
     def _base(self) -> str:
@@ -39,7 +51,7 @@ class OllamaClient:
     def list_models(self) -> list[str]:
         """Fetch installed model names from `/api/tags`."""
         try:
-            resp = httpx.get(f"{self._base}/api/tags", timeout=10.0)
+            resp = self._client().get(f"{self._base}/api/tags", timeout=10.0)
             resp.raise_for_status()
             data = resp.json()
             return [m["name"] for m in data.get("models", []) if "name" in m]
@@ -65,14 +77,20 @@ class OllamaClient:
         messages: list[dict[str, str]],
         model: str | None = None,
         temperature: float | None = None,
+        schema: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Send a chat request expecting a JSON object response."""
+        """Send a chat request expecting a JSON object response.
+
+        If `schema` is given it is passed as Ollama's structured-output `format`, which
+        constrains the model to valid JSON of that shape (far fewer malformed tool calls).
+        """
         target_model = model or self.config.text_model
         temp = self.config.temperature if temperature is None else temperature
         payload = {
             "model": target_model,
             "stream": False,
-            "format": "json",
+            "format": schema if schema else "json",
+            "keep_alive": self.config.keep_alive,
             "options": {
                 "temperature": temp,
                 "num_ctx": self.config.context_limit,
@@ -80,7 +98,7 @@ class OllamaClient:
             "messages": messages,
         }
         try:
-            resp = httpx.post(
+            resp = self._client().post(
                 f"{self._base}/api/chat",
                 json=payload,
                 timeout=self.config.request_timeout_sec,
@@ -111,7 +129,40 @@ class OllamaClient:
         try:
             parsed = json.loads(cleaned)
         except json.JSONDecodeError as exc:
-            raise OllamaResponseError(f"AI did not return valid JSON: {cleaned[:200]}") from exc
+            # Fallback: model wrapped JSON in prose -> take the first balanced {...} object.
+            extracted = OllamaClient._first_json_object(cleaned)
+            if extracted is None:
+                raise OllamaResponseError(f"AI did not return valid JSON: {cleaned[:200]}") from exc
+            try:
+                parsed = json.loads(extracted)
+            except json.JSONDecodeError as exc2:
+                raise OllamaResponseError(f"AI did not return valid JSON: {cleaned[:200]}") from exc2
         if not isinstance(parsed, dict):
             raise OllamaResponseError(f"Expected JSON object from AI, got {type(parsed).__name__}")
         return parsed
+
+    @staticmethod
+    def _first_json_object(text: str) -> str | None:
+        start = text.find("{")
+        while start != -1:
+            depth, in_str, esc = 0, False, False
+            for i in range(start, len(text)):
+                ch = text[i]
+                if in_str:
+                    if esc:
+                        esc = False
+                    elif ch == "\\":
+                        esc = True
+                    elif ch == '"':
+                        in_str = False
+                    continue
+                if ch == '"':
+                    in_str = True
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        return text[start : i + 1]
+            start = text.find("{", start + 1)
+        return None

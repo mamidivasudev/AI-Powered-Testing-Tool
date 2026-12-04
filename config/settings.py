@@ -8,10 +8,34 @@ from pydantic import BaseModel, Field
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-STORAGE_DIR = BASE_DIR / "storage"
+
+
+def _load_dotenv(path: Path) -> None:
+    """Minimal .env loader (no extra dependency). Real environment variables win."""
+    try:
+        if not path.is_file():
+            return
+        for raw in path.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            key = key.strip()
+            value = value.strip().strip('"').strip("'")
+            if key:
+                os.environ.setdefault(key, value)
+    except OSError:
+        pass
+
+
+_load_dotenv(BASE_DIR / ".env")
+
+# RECORDONCE_STORAGE_DIR lets tests (or users) relocate all runtime data.
+STORAGE_DIR = Path(os.getenv("RECORDONCE_STORAGE_DIR") or (BASE_DIR / "storage"))
 SCREENSHOTS_DIR = STORAGE_DIR / "screenshots"
 REPORTS_DIR = STORAGE_DIR / "reports"
 LOGS_DIR = STORAGE_DIR / "logs"
+TRACES_DIR = STORAGE_DIR / "traces"
 
 
 class OllamaConfig(BaseModel):
@@ -19,7 +43,7 @@ class OllamaConfig(BaseModel):
 
     base_url: str = Field(
         default_factory=lambda: os.getenv(
-            "RECORDONCE_OLLAMA_URL", "http://10.10.10.66:8085/"
+            "RECORDONCE_OLLAMA_URL", "http://localhost:11434"
         )
     )
     text_model: str = Field(
@@ -37,6 +61,7 @@ class OllamaConfig(BaseModel):
         default_factory=lambda: float(os.getenv("RECORDONCE_REQUEST_TIMEOUT_SEC", "90"))
     )
     enable_vision: bool = False
+    keep_alive: str = "10m"
 
 
 class ExecutionConfig(BaseModel):
@@ -59,12 +84,20 @@ class ExecutionConfig(BaseModel):
     allowed_asset_hosts: list[str] = Field(default_factory=list)
     allowed_methods: list[str] = Field(default_factory=lambda: ["GET", "HEAD", "OPTIONS", "POST"])
     blocked_endpoint_patterns: list[str] = Field(
-        default_factory=lambda: ["/delete", "/remove", "/drop", "/truncate", "/destroy", "/purge"]
+        default_factory=lambda: [
+            "/delete", "/remove", "/drop", "/truncate", "/destroy", "/purge",
+            "/cleanup", "/clean-up", "/wipe", "/erase", "/deactivate", "/terminate",
+        ]
     )
     allow_login: bool = True
     allow_form_submit: bool = True
     allow_destructive: bool = False
     require_approval_for_sensitive: bool = False
+    # Read-only environments (e.g. Production): only GET/HEAD/OPTIONS plus login/search requests.
+    read_only: bool = False
+    # Save a Playwright trace (zip) for runs that do not PASS.
+    record_trace: bool = True
+    max_consecutive_failures: int = 5
 
 
 class AppSettings(BaseModel):
@@ -75,5 +108,5 @@ class AppSettings(BaseModel):
 
     def ensure_storage_dirs(self) -> None:
         """Create local storage directories if they do not exist."""
-        for directory in (STORAGE_DIR, SCREENSHOTS_DIR, REPORTS_DIR, LOGS_DIR):
+        for directory in (STORAGE_DIR, SCREENSHOTS_DIR, REPORTS_DIR, LOGS_DIR, TRACES_DIR):
             directory.mkdir(parents=True, exist_ok=True)

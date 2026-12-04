@@ -1,7 +1,7 @@
 """Dark (default, matching mockup) and Light QSS themes for RecordOnce AI."""
 
 DARK_QSS = """
-QMainWindow, QWidget#RootWidget, QDialog {
+QMainWindow, QWidget#RootWidget, QDialog, QScrollArea, QScrollArea > QWidget > QWidget {
     background-color: #0b1020;
     color: #e2e8f0;
     font-family: "Segoe UI", Arial, sans-serif;

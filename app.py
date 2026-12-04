@@ -10,10 +10,13 @@ from demo_application.server import HMSDemoServer
 
 
 def run_cli(args: argparse.Namespace) -> int:
-    settings = AppSettings()
-    settings.ollama.base_url = args.ollama_url
-    settings.ollama.text_model = args.model
-    settings.execution.headless = args.headless
+    settings = AppSettings()  # picks up RECORDONCE_* environment variables / .env
+    if args.ollama_url:
+        settings.ollama.base_url = args.ollama_url
+    if args.model:
+        settings.ollama.text_model = args.model
+    if args.headless:
+        settings.execution.headless = True
     if args.allow_host:
         extra_hosts = [h.strip() for h in args.allow_host.split(",") if h.strip()]
         settings.execution.allowed_hosts = list(dict.fromkeys(settings.execution.allowed_hosts + extra_hosts))
@@ -21,6 +24,8 @@ def run_cli(args: argparse.Namespace) -> int:
     server: HMSDemoServer | None = None
     target_url = args.url
     if args.demo or not target_url:
+        args.username = args.username or "demo"
+        args.password = args.password or "demo123"
         server = HMSDemoServer()
         target_url = server.start() + "/login"
         print(f"Started local HMS Demo Server at {target_url}")
@@ -53,12 +58,12 @@ def main() -> int:
     parser.add_argument("--demo", action="store_true", help="Start local HMS demo server")
     parser.add_argument("--url", default="", help="Target URL")
     parser.add_argument("--allow-host", default="", help="Additional authorized hostnames (comma-separated)")
-    parser.add_argument("--ollama-url", default="http://10.10.10.66:8085/", help="Ollama base URL")
-    parser.add_argument("--model", default="qwen2.5:7b", help="Ollama text model")
+    parser.add_argument("--ollama-url", default="", help="Ollama base URL (default: RECORDONCE_OLLAMA_URL / .env)")
+    parser.add_argument("--model", default="", help="Ollama text model (default: RECORDONCE_TEXT_MODEL / .env)")
     parser.add_argument("--objective", default="Log in using {{TEST_USERNAME}} and {{TEST_PASSWORD}} and verify Welcome to HMS Dashboard is visible.")
     parser.add_argument("--expected", default="Welcome to HMS Dashboard")
-    parser.add_argument("--username", default="demo")
-    parser.add_argument("--password", default="demo123")
+    parser.add_argument("--username", default="", help="TEST_USERNAME (the demo server uses demo)")
+    parser.add_argument("--password", default="", help="TEST_PASSWORD (the demo server uses demo123)")
     parser.add_argument("--headless", action="store_true", help="Run Chromium headless")
     args = parser.parse_args()
     if args.cli:
