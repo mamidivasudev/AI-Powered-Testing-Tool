@@ -1,0 +1,136 @@
+================================================================================
+RecordOnce AI — Technologies Used & End-to-End Workflow
+================================================================================
+
+1. PROGRAMMING LANGUAGES
+--------------------------------------------------------------------------------
+- Python 3.11 (Core backend, AI agent, browser automation, desktop UI, tests)
+- JavaScript (Injected DOM observer, modal/challenge detector, manual recorder)
+- HTML5 / CSS3 (Local HMS demo web app & HTML report templates)
+- SQL / SQLite (Local relational persistence via SQLAlchemy ORM)
+- Windows Batch (.bat) (setup.bat & start.bat automation scripts)
+
+
+2. FRONTEND (DESKTOP UI)
+--------------------------------------------------------------------------------
+- PySide6 (Qt for Python, >=6.7,<7)
+- Custom Dark & Light QSS Themes (ui/themes/styles.py)
+- Screens:
+  * Dashboard (KPIs, Ollama/Browser status, recent runs)
+  * AI Testing Assistant (Auto / AI only / Replay only modes, manual recorder,
+    live execution timeline, live screenshot viewer, logs, pause/resume/stop)
+  * Projects & Environments (Local, Dev, QA, UAT, Staging, Read-Only Production)
+  * Test Cases (CRUD, versioning, recording status, View Steps editor & export)
+  * Test Suites (Sequential execution, stop-on-failure, dataset & mode support)
+  * Test Data & Secure Credentials (CSV/Excel/JSON datasets, OS Keyring aliases)
+  * Execution History & Reports (HTML / PDF / Excel / JSON)
+  * Safety Policies & Application Settings
+- Interactive Modals:
+  * Human Approval Dialog (Approve Once / Reject / Stop)
+  * Human Intervention Dialog (CAPTCHA / OTP / MFA / Manual Auth pause/resume)
+  * Manual Recorder Control Window (Pause / Resume / Stop & Save / Step count)
+
+
+3. BACKEND, BROWSER AUTOMATION & CORE ENGINE
+--------------------------------------------------------------------------------
+- Playwright (Sync API, Chromium default):
+  * Isolated BrowserContext per run (service workers & downloads blocked)
+  * Network request interception (domain, port, method & endpoint filtering)
+  * Tabs, iframes, tables, open shadow DOM, modal-first observation
+  * Screenshots & Playwright trace (.zip) capture for non-PASS runs
+  * Authenticated session storage & reuse (storage_state JSON)
+- Pydantic v2 (>=2.7,<3): Strict schemas for tools, observations, goals,
+  recordings, assertions, safety decisions, and execution reports
+- HTTPX (>=0.27,<1): REST communication with the Ollama server
+- Python Threading & Qt Signals: Non-blocking UI execution with Pause/Stop
+- Python ThreadingHTTPServer: Built-in local Hospital Management System (HMS)
+  synthetic demo application (demo_application/server.py)
+
+
+4. AI MODELS & ORCHESTRATION
+--------------------------------------------------------------------------------
+- Ollama Server (Default: http://10.10.10.66:8085/)
+- Text / Reasoning Model: qwen2.5:7b
+  * Dynamic next-action JSON tool selection
+  * Plain-English sub-goal planning (TestPlanner)
+  * Post-failure root-cause analysis (FailureAnalyzer)
+- Vision Model: qwen2.5vl:7b
+  * Optional screenshot inspection when DOM understanding is insufficient
+- Embedding Model: nomic-embed-text (configured for Phase 7 RAG)
+- LangGraph (>=0.2,<1 in requirements-advanced.txt):
+  * Compiled StateGraph (observe -> decide -> act -> verify)
+
+
+5. DATABASE, SECURITY & REPORTING
+--------------------------------------------------------------------------------
+- SQLite (storage/recordonce.db) + SQLAlchemy (>=2.0,<3):
+  * Tables: projects, environments, credential_references, test_cases,
+    test_case_versions, recordings, test_datasets, test_suites,
+    suite_test_cases, execution_runs, execution_steps, assertion_results,
+    safety_events, audit_logs
+  * Foreign keys with ON DELETE CASCADE & automatic missing-column migration
+- Keyring (>=25,<26): Windows Credential Manager for storing real passwords
+  outside SQLite/JSON; longest-first secret masking in logs, prompts & reports
+- Reporting & Data Libraries:
+  * Jinja2 (>=3.1,<4) — Escaped HTML reports
+  * ReportLab (>=4.2,<5) — PDF reports
+  * OpenPyXL (>=3.1,<4) — Excel (.xlsx) reports (formula-injection safe) &
+    Excel dataset import
+  * CSV & JSON — Dataset import & machine-readable reports / recording export
+- Standalone Script Export:
+  * Exports any Recording to an executable sync_playwright Python script (.py)
+    using os.environ[...] for secrets and expect(...) for assertions
+
+
+6. TESTING & VERSION CONTROL
+--------------------------------------------------------------------------------
+- Pytest (>=8,<9): 66 automated unit, safety, UI, and integration tests
+- Git & GitHub: Repository AI-Powered-Testing-Tool (branches: main, vasudevm)
+
+
+7. APPLICATION WORKFLOWS
+--------------------------------------------------------------------------------
+A. AI AUTONOMOUS MODE (OBSERVE -> PLAN -> DECIDE -> VALIDATE -> ACT -> VERIFY)
+   1. User provides URL, natural-language instruction, optional Expected text,
+      and credential alias/keys.
+   2. SafetyPolicyEngine pins target host/port and blocks unauthorized domains.
+   3. TestPlanner builds structured Goals & deterministic AssertionSpecs
+      (decomposing plain-English instructions via AI if Expected is blank).
+   4. Loop runs:
+      - Check Pause / Stop / LoopDetector limits (excluding paused time).
+      - ChallengeDetector checks for CAPTCHA / OTP / MFA / expired session ->
+        pauses for HumanInterventionManager if detected (never bypasses).
+      - DOMObserver extracts compact visible elements (modal-first, masked
+        passwords, table row context, ranked candidate locators).
+      - Ollama (qwen2.5:7b) returns one Pydantic-validated tool call JSON.
+      - SafetyPolicyEngine validates URL, element, destructive patterns, and
+        per-action Human Approval if sensitive.
+      - BrowserEngine executes the action in isolated Chromium.
+      - AssertionEngine evaluates mandatory goals deterministically.
+   5. On PASS: RecordingBuilder saves a secret-free Recording (placeholders
+      only) to SQLite for future zero-AI replay.
+
+B. MANUAL RECORDING MODE
+   1. User clicks "Record manually" (or runs --record-url).
+   2. ManualRecorder launches Chromium with an injected JS event listener and
+      safety network validator.
+   3. Clicks, debounced fills, selects, checkboxes, and keys are captured;
+      password inputs are immediately masked to {{TEST_PASSWORD}}.
+   4. On "Stop & Save", RecordingService stores the new version in SQLite.
+
+C. DETERMINISTIC REPLAY & SELF-HEALING MODE (ZERO LLM CALLS)
+   1. ReplayEngine validates that the Recording contains zero raw passwords.
+   2. Renders {{PLACEHOLDERS}} from OS Keyring secrets and dataset rows.
+   3. For each step:
+      - Locates element using ranked locators + live DOM fingerprint match
+        (tag, input_type, accessible name similarity >= 0.6).
+      - Re-reads live DOM attributes and runs SafetyPolicyEngine checks.
+      - Executes step via BrowserEngine.
+      - If locator breaks: runs deterministic SelfHealer (no LLM, confidence
+        >= 0.8 + safety check); marks recording needs_update=True.
+      - If still blocked/missing and allow_ai_fallback=True: hands live browser
+        session to AgentOrchestrator (hybrid mode) and saves a new version on
+        PASS.
+   4. AssertionEngine evaluates expected assertions (respecting baseline-change
+      rules) to decide PASS or FAIL.
+================================================================================
