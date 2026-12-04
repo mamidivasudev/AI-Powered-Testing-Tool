@@ -133,4 +133,28 @@ C. DETERMINISTIC REPLAY & SELF-HEALING MODE (ZERO LLM CALLS)
         PASS.
    4. AssertionEngine evaluates expected assertions (respecting baseline-change
       rules) to decide PASS or FAIL.
+
+
+8. TYPE OF AUTOMATION USED: HYBRID AUTOMATION
+--------------------------------------------------------------------------------
+RecordOnce AI uses Hybrid Automation — combining AI intelligence, recorded
+replay, and deterministic rule-based controls:
+
+- AI-Based Automation (core/agent/orchestrator.py, core/planner/planner.py,
+  Ollama qwen2.5:7b & qwen2.5vl:7b):
+  Understands natural-language instructions, breaks them into sub-goals,
+  dynamically identifies elements on unseen pages, and steps in as a fallback
+  when a recorded locator breaks (hybrid mode).
+
+- Record and Replay Automation (core/recording/builder.py,
+  core/recording/manual_recorder.py, core/replay/engine.py):
+  Captures successful AI runs or manual browser interactions into secret-free
+  Recordings and replays them deterministically with zero AI calls.
+
+- Rule-Based Automation (core/safety/policy.py, core/assertions/engine.py,
+  core/goals/tracker.py, core/execution/loop_detector.py,
+  core/observation/challenge_detector.py):
+  Deterministic rules enforce deny-by-default safety (hosts, endpoints,
+  destructive actions), evaluate assertions (PASS/FAIL), track mandatory goals,
+  stop infinite loops, and detect CAPTCHA/OTP challenges.
 ================================================================================
