@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import csv
 import os
 from html import escape
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree as ET
 
 from jinja2 import Environment
 from openpyxl import Workbook
@@ -265,4 +267,73 @@ class ReportExporter:
             flow.extend(p(f"- {f}") for f in fa.get("confirmed_facts", []))
 
         SimpleDocTemplate(str(out), pagesize=A4, leftMargin=18 * mm, rightMargin=18 * mm, topMargin=16 * mm, bottomMargin=16 * mm).build(flow)
+        return out
+
+    def export_csv(self, report: ExecutionReport) -> Path:
+        """Export step-level & assertion-level results to CSV."""
+        out = self.output_dir / f"report_{report.run_id}.csv"
+        with out.open("w", encoding="utf-8", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(["Run ID", "Test Case", "Mode", "Status", "Failure Category", "Duration (s)", "URL", "Objective"])
+            writer.writerow([
+                report.run_id,
+                report.test_case_name or str(report.test_case_id or ""),
+                report.mode,
+                report.status.value,
+                report.failure_category,
+                report.duration_seconds,
+                report.url,
+                report.objective,
+            ])
+            writer.writerow([])
+            writer.writerow(["Assertion ID", "Passed", "Expected", "Actual", "Evidence"])
+            for a in report.assertions:
+                writer.writerow([a.assertion_id, a.passed, a.expected_value, a.actual_value[:200], a.evidence])
+            writer.writerow([])
+            writer.writerow(["Step #", "Phase", "Tool", "Status", "Source", "Summary"])
+            for s in report.steps:
+                writer.writerow([s.step_number, s.phase, s.tool_name, s.status, s.source, s.result_summary])
+        return out
+
+    def export_junit_xml(self, reports: list[ExecutionReport], suite_name: str = "RecordOnceAI") -> Path:
+        """Export one or more ExecutionReports in standard JUnit XML format for CI/CD."""
+        name_suffix = reports[0].run_id if len(reports) == 1 else "suite"
+        out = self.output_dir / f"junit_{name_suffix}.xml"
+        failures = sum(1 for r in reports if r.status.value == "FAIL")
+        errors = sum(1 for r in reports if r.status.value in ("ERROR", "BLOCKED", "INCOMPLETE"))
+        skipped = sum(1 for r in reports if r.status.value in ("SKIPPED", "CANCELLED"))
+        total_time = sum(float(r.duration_seconds or 0.0) for r in reports)
+
+        ts = ET.Element(
+            "testsuite",
+            name=suite_name,
+            tests=str(len(reports)),
+            failures=str(failures),
+            errors=str(errors),
+            skipped=str(skipped),
+            time=f"{total_time:.2f}",
+        )
+        for rep in reports:
+            tc_name = rep.test_case_name or rep.objective[:60] or rep.run_id
+            tc = ET.SubElement(
+                ts,
+                "testcase",
+                classname=rep.project_name or "RecordOnceAI",
+                name=tc_name,
+                time=f"{rep.duration_seconds:.2f}",
+            )
+            if rep.status.value == "FAIL":
+                fail = ET.SubElement(tc, "failure", message=rep.summary or "Assertion failed")
+                fail.text = "\n".join(
+                    f"{a.assertion_id}: expected={a.expected_value}, actual={a.actual_value}"
+                    for a in rep.assertions
+                    if not a.passed
+                )
+            elif rep.status.value in ("ERROR", "BLOCKED", "INCOMPLETE"):
+                err = ET.SubElement(tc, "error", message=rep.summary or rep.status.value)
+                err.text = rep.summary
+            elif rep.status.value in ("SKIPPED", "CANCELLED"):
+                ET.SubElement(tc, "skipped", message=rep.summary or rep.status.value)
+
+        ET.ElementTree(ts).write(out, encoding="utf-8", xml_declaration=True)
         return out

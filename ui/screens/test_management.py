@@ -1683,7 +1683,7 @@ class ReportsScreen(QWidget):
 
         btn_row = QHBoxLayout()
         btn_row.setSpacing(10)
-        for fmt, ic in [("HTML", "code"), ("PDF", "file_text"), ("Excel", "test_data")]:
+        for fmt, ic in [("HTML", "code"), ("PDF", "file_text"), ("Excel", "test_data"), ("CSV", "list"), ("JUnit XML", "code")]:
             b = QPushButton(f" Export {fmt}")
             b.setObjectName("PrimaryButton" if fmt == "HTML" else "SecondaryButton")
             b.setIcon(svg_icon(ic, "#ffffff" if fmt == "HTML" else "#e2e8f0", 15))
@@ -1755,6 +1755,10 @@ class ReportsScreen(QWidget):
             out = self.exporter.export_html(rep)
         elif fmt == "PDF":
             out = self.exporter.export_pdf(rep)
+        elif fmt == "CSV":
+            out = self.exporter.export_csv(rep)
+        elif fmt == "JUnit XML":
+            out = self.exporter.export_junit_xml([rep])
         else:
             out = self.exporter.export_excel(rep)
         QMessageBox.information(self, "Exported", f"Saved {fmt} report to:\n{out}")

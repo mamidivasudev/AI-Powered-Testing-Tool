@@ -6,12 +6,17 @@ import json
 from pathlib import Path
 from typing import Any
 
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMessageBox,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -21,6 +26,8 @@ from PySide6.QtWidgets import (
 )
 
 from config.settings import AppSettings, REPORTS_DIR
+from core.models import ExecutionReport
+from reporting.comparison import compare_runs
 from ui.components.widgets import (
     make_card,
     make_icon_input,
@@ -78,6 +85,11 @@ class HistoryScreen(QWidget):
         # Execution History Table Card
         hist_card, hist_lay = make_card("Execution History", icon_name="list")
         search_row = QHBoxLayout()
+        cmp_btn = QPushButton(" Compare with Previous")
+        cmp_btn.setObjectName("OutlinePurpleButton")
+        cmp_btn.setIcon(svg_icon("reports", "#ddd6fe", 14))
+        cmp_btn.clicked.connect(self._compare_with_previous)
+        search_row.addWidget(cmp_btn)
         search_row.addStretch()
         self.search_input = QLineEdit()
         self.search_input.setPlaceholderText("Search by Run ID, URL or Summary...")
@@ -121,6 +133,23 @@ class HistoryScreen(QWidget):
         self.detail_box.setReadOnly(True)
         self.detail_box.setPlaceholderText("Select an execution from the history above to view detailed report.")
         det_lay.addWidget(self.detail_box)
+
+        # Visual Screenshot Gallery (shown when Screenshots tab is active)
+        self.shot_panel = QWidget()
+        sp_lay = QHBoxLayout(self.shot_panel)
+        sp_lay.setContentsMargins(0, 0, 0, 0)
+        self.shot_list = QListWidget()
+        self.shot_list.setMaximumWidth(240)
+        self.shot_list.setIconSize(QSize(64, 48))
+        self.shot_list.currentRowChanged.connect(self._on_shot_selected)
+        self.shot_preview = QLabel("Select a screenshot to preview")
+        self.shot_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.shot_preview.setMinimumHeight(180)
+        sp_lay.addWidget(self.shot_list)
+        sp_lay.addWidget(self.shot_preview, stretch=1)
+        self.shot_panel.setVisible(False)
+        det_lay.addWidget(self.shot_panel)
+
         root.addWidget(det_card, stretch=1)
 
         self.refresh_data()
@@ -183,18 +212,70 @@ class HistoryScreen(QWidget):
                 self._selected_data = None
             self._render_detail()
 
+    def _on_shot_selected(self, idx: int) -> None:
+        shots = self._selected_data.get("screenshots", []) if self._selected_data else []
+        if 0 <= idx < len(shots):
+            p = Path(shots[idx])
+            if p.exists():
+                pix = QPixmap(str(p))
+                if not pix.isNull():
+                    self.shot_preview.setPixmap(
+                        pix.scaled(
+                            max(320, self.shot_preview.width()),
+                            max(180, self.shot_preview.height()),
+                            Qt.AspectRatioMode.KeepAspectRatio,
+                            Qt.TransformationMode.SmoothTransformation,
+                        )
+                    )
+                    return
+            self.shot_preview.setText(f"Screenshot missing on disk:\n{p}")
+
+    def _compare_with_previous(self) -> None:
+        row = self.table.currentRow()
+        if row < 0 or row + 1 >= len(self._paths):
+            QMessageBox.information(self, "Compare Runs", "Select a run that has an older run below it to compare.")
+            return
+        curr = ExecutionReport.model_validate_json(self._paths[row].read_text(encoding="utf-8"))
+        prev = ExecutionReport.model_validate_json(self._paths[row + 1].read_text(encoding="utf-8"))
+        cmp = compare_runs(prev, curr)
+        msg = (
+            f"Classification: {cmp.classification}\n"
+            f"Previous: {cmp.prev_run_id} ({cmp.prev_status}) -> Current: {cmp.curr_run_id} ({cmp.curr_status})\n"
+            f"Duration Delta: {cmp.duration_delta_sec:+.2f}s\n"
+            f"Newly Failed Assertions: {cmp.newly_failed_assertions or 'None'}\n"
+            f"Newly Passed Assertions: {cmp.newly_passed_assertions or 'None'}\n"
+            f"Healing Diff (prev vs curr): {cmp.healing_diff[0]} vs {cmp.healing_diff[1]}\n"
+            f"New Console Errors: {len(cmp.new_console_errors)} | New Failed Requests: {len(cmp.new_failed_requests)}"
+        )
+        QMessageBox.information(self, "Run Comparison", msg)
+
     def _render_detail(self) -> None:
+        is_shots = self._active_tab == "Screenshots"
+        self.detail_box.setVisible(not is_shots)
+        self.shot_panel.setVisible(is_shots)
         if not self._selected_data:
             self.detail_box.clear()
+            self.shot_list.clear()
+            self.shot_preview.setText("Select an execution from the history above.")
             return
         d = self._selected_data
         if self._active_tab == "Summary":
             self.detail_box.setPlainText(json.dumps(d, indent=2))
         elif self._active_tab == "Steps":
             self.detail_box.setPlainText(json.dumps(d.get("steps", []), indent=2))
-        elif self._active_tab == "Screenshots":
-            shots = [s.get("screenshot_path") for s in d.get("steps", []) if s.get("screenshot_path")]
-            self.detail_box.setPlainText("\n".join(shots) if shots else "No screenshots recorded.")
+        elif is_shots:
+            self.shot_list.clear()
+            shots = d.get("screenshots", [])
+            for sp in shots:
+                p = Path(sp)
+                item = QListWidgetItem(p.name)
+                if p.exists():
+                    item.setIcon(QPixmap(str(p)).scaled(64, 48, Qt.AspectRatioMode.KeepAspectRatio))
+                self.shot_list.addItem(item)
+            if shots:
+                self.shot_list.setCurrentRow(0)
+            else:
+                self.shot_preview.setText("No screenshots recorded for this run.")
         elif self._active_tab == "Logs":
             self.detail_box.setPlainText("\n".join(d.get("logs", [])) or d.get("summary", ""))
         elif self._active_tab == "Assertions":

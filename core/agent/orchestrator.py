@@ -47,6 +47,8 @@ from core.planner.planner import TestPlanner
 from core.recording.builder import RecordingBuilder
 from core.safety.policy import SafetyPolicyEngine
 from core.tools.registry import ToolRegistry, tool_call_json_schema
+from reporting.comparison import classify_failure
+from services.datasets.service import DatasetService
 
 
 _SYSTEM_PROMPT = """You are RecordOnce AI, an autonomous QA testing agent.
@@ -339,9 +341,14 @@ class AgentOrchestrator:
                 failed_requests=browser.failed_requests if browser else [],
                 dialogs=list(browser.dialogs) if browser else [],
                 screenshots=[s for s in screenshots if s],
+                test_case_id=test_case_id,
+                browser=self.settings.execution.browser_type,
+                ai_model=self.settings.ollama.text_model,
+                masked_test_data=DatasetService.mask_sensitive_row(dataset_row) if dataset_row else {},
                 trace_path=trace_file,
                 summary=summary,
             )
+            report.failure_category = classify_failure(report)
             final["trace"] = trace_file
             if status in (ExecutionStatus.FAIL, ExecutionStatus.ERROR, ExecutionStatus.INCOMPLETE):
                 try:

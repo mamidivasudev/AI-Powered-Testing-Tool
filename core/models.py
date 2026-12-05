@@ -282,6 +282,18 @@ class ExecutionReport(BaseModel):
     """Complete execution report."""
 
     run_id: str
+    project_name: str = ""
+    test_case_id: int | None = None
+    test_case_name: str = ""
+    test_case_version: int | None = None
+    recording_version: int | None = None
+    suite_id: int | None = None
+    build_version: str = ""
+    environment_name: str = ""
+    browser: str = "chromium"
+    ai_model: str = ""
+    preconditions: str = ""
+    masked_test_data: dict[str, Any] = Field(default_factory=dict)
     objective: str
     url: str
     status: ExecutionStatus
@@ -304,6 +316,7 @@ class ExecutionReport(BaseModel):
     console_errors: list[str] = Field(default_factory=list)
     failed_requests: list[str] = Field(default_factory=list)
     screenshots: list[str] = Field(default_factory=list)
+    failure_category: str = ""
     failure_analysis: dict[str, Any] | None = None
     dialogs: list[str] = Field(default_factory=list)
     trace_path: str = ""

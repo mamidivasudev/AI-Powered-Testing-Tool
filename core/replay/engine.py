@@ -45,6 +45,7 @@ from core.observation.challenge_detector import ChallengeDetector
 from core.observation.dom_observer import DOMObserver
 from core.planner.planner import _spec_from_expected
 from core.safety.policy import SafetyPolicyEngine
+from reporting.comparison import classify_failure
 from services.datasets.service import DatasetService
 from services.recordings.service import validate_recording_secret_free
 
@@ -418,6 +419,10 @@ class ReplayEngine:
             final_status["trace"] = trace_file
             rep = ExecutionReport(
                 run_id=run_id,
+                test_case_id=recording.test_case_id,
+                recording_version=recording.version,
+                browser=self.settings.execution.browser_type,
+                masked_test_data=DatasetService.mask_sensitive_row(dataset_row) if dataset_row else {},
                 objective=objective or f"Replay recording v{recording.version}",
                 url=url,
                 status=status,
@@ -444,6 +449,7 @@ class ReplayEngine:
                 trace_path=trace_file,
                 summary=summary,
             )
+            rep.failure_category = classify_failure(rep)
             if status in (ExecutionStatus.FAIL, ExecutionStatus.ERROR, ExecutionStatus.INCOMPLETE):
                 try:
                     rep.failure_analysis = FailureAnalyzer().analyze(rep, use_ai=False).model_dump()
