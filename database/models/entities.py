@@ -293,6 +293,22 @@ class DefectHistoryRow(Base):
     changed_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
+class ScheduleRow(Base):
+    __tablename__ = "schedules"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(120), unique=True, index=True)
+    suite_id: Mapped[int] = mapped_column(ForeignKey("test_suites.id", ondelete="CASCADE"), index=True)
+    cadence: Mapped[str] = mapped_column(String(30), default="daily")  # once | daily | weekly | on_build
+    environment_name: Mapped[str] = mapped_column(String(60), default="Local")
+    headless: Mapped[bool] = mapped_column(Boolean, default=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    next_run_at: Mapped[str] = mapped_column(String(40), default="")
+    last_run_at: Mapped[str] = mapped_column(String(40), default="")
+    last_status: Mapped[str] = mapped_column(String(30), default="NOT RUN")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
 class AuditLogRow(Base):
     __tablename__ = "audit_logs"
 

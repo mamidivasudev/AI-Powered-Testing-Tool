@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Callable
 
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
+    QFileDialog,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -21,6 +23,7 @@ from PySide6.QtWidgets import (
 
 from ai.ollama.client import OllamaClient, OllamaError
 from config.settings import AppSettings
+from services.backup.service import BackupService
 from ui.components.widgets import (
     make_card,
     make_icon_input,
@@ -94,6 +97,10 @@ class SettingsScreen(QWidget):
         self.theme_combo.addItems(["Dark", "Light"])
         self.theme_combo.currentTextChanged.connect(self.on_theme_change)
 
+        self.browser_combo = QComboBox()
+        self.browser_combo.addItems(["chromium", "firefox", "webkit"])
+        self.browser_combo.setCurrentText(self.settings.execution.browser_type)
+
         refresh_btn = QPushButton(" Refresh Models")
         refresh_btn.setObjectName("OutlinePurpleButton")
         refresh_btn.setIcon(svg_icon("refresh", "#ddd6fe", 14))
@@ -108,6 +115,7 @@ class SettingsScreen(QWidget):
             ("clock", "Request Timeout (s)", self.timeout_spin, None),
             ("ai_testing", "Max AI Actions", self.max_actions_spin, None),
             ("eye", "Vision", self.vision_chk, None),
+            ("globe", "Browser Engine", make_icon_input(self.browser_combo, "globe"), None),
             ("palette", "Theme", make_icon_input(self.theme_combo, "palette"), None),
         ]
 
@@ -141,6 +149,14 @@ class SettingsScreen(QWidget):
         if pill_lbl is not None:
             pill_lbl.setText("Not tested")
 
+        backup_btn = QPushButton(" Backup Data")
+        backup_btn.setObjectName("SecondaryButton")
+        backup_btn.clicked.connect(self._backup)
+
+        restore_btn = QPushButton(" Restore Data")
+        restore_btn.setObjectName("SecondaryButton")
+        restore_btn.clicked.connect(self._restore)
+
         save_btn = QPushButton(" Apply Settings")
         save_btn.setObjectName("PrimaryButton")
         save_btn.setIcon(svg_icon("check_circle", "#ffffff", 15))
@@ -148,6 +164,8 @@ class SettingsScreen(QWidget):
 
         btn_row.addWidget(test_btn)
         btn_row.addWidget(self.conn_pill)
+        btn_row.addWidget(backup_btn)
+        btn_row.addWidget(restore_btn)
         btn_row.addStretch()
         btn_row.addWidget(save_btn)
         card_lay.addLayout(btn_row)
@@ -164,7 +182,20 @@ class SettingsScreen(QWidget):
         self.settings.ollama.request_timeout_sec = float(self.timeout_spin.value())
         self.settings.ollama.enable_vision = self.vision_chk.isChecked()
         self.settings.execution.max_actions = self.max_actions_spin.value()
+        self.settings.execution.browser_type = self.browser_combo.currentText()
         QMessageBox.information(self, "Settings Applied", "Settings updated for upcoming test runs.")
+
+    def _backup(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, "Export Backup", "recordonce_backup.zip", "ZIP (*.zip)")
+        if path:
+            out = BackupService().export_backup(Path(path))
+            QMessageBox.information(self, "Backup Saved", f"Backup exported to:\n{out}")
+
+    def _restore(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Restore Backup", "", "ZIP (*.zip)")
+        if path:
+            restored = BackupService().restore_backup(Path(path))
+            QMessageBox.information(self, "Restored", f"Restored {len(restored)} file(s). Restart app to reload DB.")
 
     def _test_connection(self) -> None:
         self._apply()

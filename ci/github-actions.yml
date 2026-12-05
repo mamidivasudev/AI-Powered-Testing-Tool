@@ -1,0 +1,24 @@
+name: RecordOnce AI Regression
+
+on:
+  push:
+    branches: [ main, vasudevm_v1 ]
+  workflow_dispatch:
+
+jobs:
+  qa-regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: playwright install chromium
+      - name: Run headless suite with JUnit export
+        run: python cli.py run-suite --suite-id 1 --mode replay --headless --junit
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: recordonce-reports
+          path: storage/reports/

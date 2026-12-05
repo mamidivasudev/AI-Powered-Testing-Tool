@@ -1,0 +1,12 @@
+recordonce_qa:
+  image: python:3.11
+  script:
+    - pip install -r requirements.txt
+    - playwright install chromium
+    - python cli.py run-suite --suite-id 1 --mode replay --headless --junit
+  artifacts:
+    when: always
+    reports:
+      junit: storage/reports/junit_*.xml
+    paths:
+      - storage/reports/

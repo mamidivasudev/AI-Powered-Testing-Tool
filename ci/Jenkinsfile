@@ -1,0 +1,21 @@
+pipeline {
+  agent any
+  stages {
+    stage('Setup') {
+      steps {
+        sh 'pip install -r requirements.txt && playwright install chromium'
+      }
+    }
+    stage('Run QA Suite') {
+      steps {
+        sh 'python cli.py run-suite --suite-id 1 --mode replay --headless --junit'
+      }
+    }
+  }
+  post {
+    always {
+      junit 'storage/reports/junit_*.xml'
+      archiveArtifacts artifacts: 'storage/reports/**', allowEmptyArchive: true
+    }
+  }
+}
