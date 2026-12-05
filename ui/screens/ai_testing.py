@@ -8,6 +8,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
 from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QPixmap
@@ -39,6 +40,7 @@ from core.models import ApprovalDecision, ApprovalRequest, AssertionSpec, Execut
 from core.planner.planner import TestPlanner
 from core.recording.manual_recorder import ManualRecorder
 from core.replay.engine import ReplayEngine
+from core.safety.policy import SafetyPolicyEngine
 from database.repositories.db import DatabaseManager
 from demo_application.server import HMSDemoServer
 from services.datasets.service import DatasetService
@@ -459,11 +461,42 @@ class AITestingScreen(QWidget):
             f"Objective: {plan.objective}\n\nGoals:\n{goals_txt or 'None'}\n\nCompletion: {plan.completion_criteria}",
         )
 
+    def _ensure_host_allowed(self, url: str) -> bool:
+        """Prompt to add an unrecognized URL host to the active environment's allowed_hosts."""
+        parsed = urlsplit(url)
+        hostname = (parsed.hostname or "").lower()
+        if not hostname:
+            return True
+        if self._demo_server is not None and url.startswith(self._demo_server.base_url):
+            return True
+        p_idx = self.project_combo.currentIndex()
+        e_idx = self.env_combo.currentIndex()
+        if not (0 <= p_idx < len(self._projects) and 0 <= e_idx < len(self._projects[p_idx].environments)):
+            return True
+        env = self._projects[p_idx].environments[e_idx]
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        if SafetyPolicyEngine._host_matches(hostname, env.allowed_hosts, port):
+            return True
+        ans = QMessageBox.question(
+            self,
+            "Allow Navigation Host?",
+            f"Domain '{hostname}' is not in '{env.name}' Allowed Navigation Hosts.\n\n"
+            f"Add '{hostname}' to this environment and continue?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if ans == QMessageBox.StandardButton.Yes:
+            env.allowed_hosts = list(dict.fromkeys([*env.allowed_hosts, hostname]))
+            self.project_store.save(self._projects)
+            return True
+        return False
+
     def _start_testing(self) -> None:
         url = self.url_input.text().strip()
         expected = [e.strip() for e in self.expected_input.text().split("|") if e.strip()]
         if not url:
             QMessageBox.warning(self, "Missing Input", "Enter an Application URL.")
+            return
+        if not self._ensure_host_allowed(url):
             return
 
         run_settings = AppSettings(
@@ -763,6 +796,8 @@ class AITestingScreen(QWidget):
         url = self.url_input.text().strip()
         if not url:
             QMessageBox.warning(self, "Missing URL", "Enter an Application URL first.")
+            return
+        if not self._ensure_host_allowed(url):
             return
         run_settings = AppSettings(
             ollama=self.settings.ollama.model_copy(),
