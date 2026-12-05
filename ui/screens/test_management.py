@@ -756,6 +756,10 @@ class TestCasesScreen(QWidget):
         root.setContentsMargins(24, 18, 24, 18)
         root.setSpacing(12)
 
+        ai_gen_btn = QPushButton(" AI Generate")
+        ai_gen_btn.setObjectName("OutlinePurpleButton")
+        ai_gen_btn.clicked.connect(self._ai_generate_cases)
+
         rtm_btn = QPushButton(" Requirements & RTM")
         rtm_btn.setObjectName("OutlinePurpleButton")
         rtm_btn.clicked.connect(self._open_rtm)
@@ -764,7 +768,7 @@ class TestCasesScreen(QWidget):
                 "Test Case Management",
                 "Create, edit, organize and manage automated test cases",
                 "test_cases",
-                right_widgets=[rtm_btn],
+                right_widgets=[ai_gen_btn, rtm_btn],
             )
         )
 
@@ -914,6 +918,28 @@ class TestCasesScreen(QWidget):
         from ui.screens.quality import RequirementsRTMDialog
 
         RequirementsRTMDialog(self.svc.db, self).exec()
+
+    def _ai_generate_cases(self) -> None:
+        title, ok = QInputDialog.getText(self, "AI Test Case Generator", "Feature / Requirement Title:")
+        if not ok or not title.strip():
+            return
+        from ai.generation.test_generator import AITestCaseGenerator
+        from ai.provider import OllamaAIProvider
+
+        gen = AITestCaseGenerator(OllamaAIProvider())
+        cases = gen.generate_from_requirement(title=title.strip(), url=self.url_in.text().strip())
+        for c in cases:
+            self.svc.create(
+                name=c.name,
+                instruction=c.instruction,
+                expected_results=c.expected_results,
+                url=self.url_in.text().strip(),
+                priority=c.priority,
+                test_type=c.test_type,
+                lifecycle_status="Draft",
+            )
+        self.refresh()
+        QMessageBox.information(self, "Generated", f"Created {len(cases)} Draft test cases for review.")
 
     def refresh(self) -> None:
         self._cases = self.svc.list_all()
@@ -1285,6 +1311,28 @@ class TestSuitesScreen(QWidget):
 
         RequirementsRTMDialog(self.svc.db, self).exec()
 
+    def _ai_generate_cases(self) -> None:
+        title, ok = QInputDialog.getText(self, "AI Test Case Generator", "Feature / Requirement Title:")
+        if not ok or not title.strip():
+            return
+        from ai.generation.test_generator import AITestCaseGenerator
+        from ai.provider import OllamaAIProvider
+
+        gen = AITestCaseGenerator(OllamaAIProvider())
+        cases = gen.generate_from_requirement(title=title.strip(), url=self.url_in.text().strip())
+        for c in cases:
+            self.svc.create(
+                name=c.name,
+                instruction=c.instruction,
+                expected_results=c.expected_results,
+                url=self.url_in.text().strip(),
+                priority=c.priority,
+                test_type=c.test_type,
+                lifecycle_status="Draft",
+            )
+        self.refresh()
+        QMessageBox.information(self, "Generated", f"Created {len(cases)} Draft test cases for review.")
+
     def refresh(self) -> None:
         self.suite_list.clear()
         self._suite_ids = []
@@ -1592,6 +1640,28 @@ class TestDataScreen(QWidget):
 
         RequirementsRTMDialog(self.svc.db, self).exec()
 
+    def _ai_generate_cases(self) -> None:
+        title, ok = QInputDialog.getText(self, "AI Test Case Generator", "Feature / Requirement Title:")
+        if not ok or not title.strip():
+            return
+        from ai.generation.test_generator import AITestCaseGenerator
+        from ai.provider import OllamaAIProvider
+
+        gen = AITestCaseGenerator(OllamaAIProvider())
+        cases = gen.generate_from_requirement(title=title.strip(), url=self.url_in.text().strip())
+        for c in cases:
+            self.svc.create(
+                name=c.name,
+                instruction=c.instruction,
+                expected_results=c.expected_results,
+                url=self.url_in.text().strip(),
+                priority=c.priority,
+                test_type=c.test_type,
+                lifecycle_status="Draft",
+            )
+        self.refresh()
+        QMessageBox.information(self, "Generated", f"Created {len(cases)} Draft test cases for review.")
+
     def refresh(self) -> None:
         self._datasets = self.ds_svc.list_datasets()
         self._all_ds = [
@@ -1722,6 +1792,28 @@ class ReportsScreen(QWidget):
         from ui.screens.quality import RequirementsRTMDialog
 
         RequirementsRTMDialog(self.svc.db, self).exec()
+
+    def _ai_generate_cases(self) -> None:
+        title, ok = QInputDialog.getText(self, "AI Test Case Generator", "Feature / Requirement Title:")
+        if not ok or not title.strip():
+            return
+        from ai.generation.test_generator import AITestCaseGenerator
+        from ai.provider import OllamaAIProvider
+
+        gen = AITestCaseGenerator(OllamaAIProvider())
+        cases = gen.generate_from_requirement(title=title.strip(), url=self.url_in.text().strip())
+        for c in cases:
+            self.svc.create(
+                name=c.name,
+                instruction=c.instruction,
+                expected_results=c.expected_results,
+                url=self.url_in.text().strip(),
+                priority=c.priority,
+                test_type=c.test_type,
+                lifecycle_status="Draft",
+            )
+        self.refresh()
+        QMessageBox.information(self, "Generated", f"Created {len(cases)} Draft test cases for review.")
 
     def refresh(self) -> None:
         self._records = []

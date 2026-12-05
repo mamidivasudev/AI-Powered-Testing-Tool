@@ -114,6 +114,14 @@ class AITestingScreen(QWidget):
         root.setContentsMargins(24, 16, 24, 16)
         root.setSpacing(12)
 
+        discover_btn = QPushButton(" Discover App")
+        discover_btn.setObjectName("SecondaryButton")
+        discover_btn.clicked.connect(self._discover_app)
+
+        explore_btn = QPushButton(" Exploratory")
+        explore_btn.setObjectName("SecondaryButton")
+        explore_btn.clicked.connect(self._run_exploratory)
+
         preset_btn = QPushButton(" Load Local Preset")
         preset_btn.setObjectName("OutlinePurpleButton")
         preset_btn.setIcon(svg_icon("file_text", "#ddd6fe", 15))
@@ -129,7 +137,7 @@ class AITestingScreen(QWidget):
                 "AI Testing Assistant",
                 "Autonomous, recorded, and hybrid web test execution",
                 "robot",
-                right_widgets=[preset_btn, demo_btn],
+                right_widgets=[discover_btn, explore_btn, preset_btn, demo_btn],
             )
         )
 
@@ -402,6 +410,34 @@ class AITestingScreen(QWidget):
         self.objective_input.setPlainText(
             "Log in with {{TEST_USERNAME}} and {{TEST_PASSWORD}} and verify Welcome to HMS Dashboard is visible."
         )
+
+    def _discover_app(self) -> None:
+        url = self.url_input.text().strip()
+        if not url:
+            QMessageBox.warning(self, "Missing URL", "Enter an Application URL first.")
+            return
+        from core.agent.discovery import AppDiscovery
+
+        try:
+            amap = AppDiscovery(self.settings).discover(url, max_pages=3)
+            summary = "\n".join(f"- {p.title or p.url} ({len(p.inputs)} inputs, {len(p.buttons)} buttons)" for p in amap.pages)
+            QMessageBox.information(self, "Application Discovery", f"Discovered {len(amap.pages)} page(s):\n{summary}")
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "Discovery Error", str(exc))
+
+    def _run_exploratory(self) -> None:
+        url = self.url_input.text().strip()
+        if not url:
+            QMessageBox.warning(self, "Missing URL", "Enter an Application URL first.")
+            return
+        from core.agent.exploratory import ExploratoryRunner
+
+        try:
+            findings = ExploratoryRunner(self.settings).explore(url, objective=self.objective_input.toPlainText().strip(), max_pages=3)
+            msg = "\n".join(f"- [{f.verification_status}] {f.description}" for f in findings) or "No runtime errors detected."
+            QMessageBox.information(self, "Exploratory Findings", msg)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "Exploratory Error", str(exc))
 
     def _preview_plan(self) -> None:
         expected = [e.strip() for e in self.expected_input.text().split("|") if e.strip()]
