@@ -73,8 +73,8 @@ class MasterResetService:
     def verify_pin(pin: str) -> bool:
         return pin.strip() == MASTER_RESET_PIN
 
-    def reset(self, categories: Iterable[str], pin: str) -> dict[str, int]:
-        if not self.verify_pin(pin):
+    def reset(self, categories: Iterable[str], pin: str = "", require_pin: bool = True) -> dict[str, int]:
+        if require_pin and not self.verify_pin(pin):
             raise ValueError("Invalid Master Reset PIN.")
 
         selected = set(categories)

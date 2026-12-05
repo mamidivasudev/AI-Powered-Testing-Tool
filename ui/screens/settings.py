@@ -39,11 +39,12 @@ from ui.themes.icons import svg_icon, svg_pixmap
 
 
 class MasterResetDialog(QDialog):
-    """Select data categories to reset (Select All by default) and confirm with PIN."""
+    """Select data categories to reset (Select All by default) and confirm with optional PIN."""
 
-    def __init__(self, db: DatabaseManager, parent: QWidget | None = None) -> None:
+    def __init__(self, db: DatabaseManager, parent: QWidget | None = None, require_pin: bool = True) -> None:
         super().__init__(parent)
         self.svc = MasterResetService(db)
+        self.require_pin = require_pin
         self.setWindowTitle("Master Reset — RecordOnce AI")
         self.setMinimumWidth(480)
 
@@ -103,24 +104,26 @@ class MasterResetDialog(QDialog):
             QMessageBox.warning(self, "Nothing Selected", "Select at least one data category to reset.")
             return
 
-        pin, ok = QInputDialog.getText(
-            self,
-            "PIN Required",
-            "Enter Master Reset PIN to confirm:",
-            QLineEdit.EchoMode.Password,
-        )
-        if not ok:
-            return
-        if not self.svc.verify_pin(pin):
-            QMessageBox.warning(self, "Invalid PIN", "Incorrect PIN. Master Reset cancelled.")
-            return
+        pin = ""
+        if self.require_pin:
+            pin, ok = QInputDialog.getText(
+                self,
+                "PIN Required",
+                "Enter Master Reset PIN to confirm:",
+                QLineEdit.EchoMode.Password,
+            )
+            if not ok:
+                return
+            if not self.svc.verify_pin(pin):
+                QMessageBox.warning(self, "Invalid PIN", "Incorrect PIN. Master Reset cancelled.")
+                return
 
         if self.backup_chk.isChecked():
             path, _ = QFileDialog.getSaveFileName(self, "Save Pre-Reset Backup", "recordonce_pre_reset.zip", "ZIP (*.zip)")
             if path:
                 BackupService().export_backup(Path(path))
 
-        summary = self.svc.reset(selected, pin)
+        summary = self.svc.reset(selected, pin, require_pin=self.require_pin)
         details = "\n".join(f"- {k}: {v} item(s) cleared" for k, v in summary.items())
         QMessageBox.information(self, "Master Reset Complete", f"Reset completed:\n{details}")
         self.accept()
@@ -198,6 +201,9 @@ class SettingsScreen(QWidget):
         self.browser_combo.addItems(["chromium", "firefox", "webkit"])
         self.browser_combo.setCurrentText(self.settings.execution.browser_type)
 
+        self.reset_pin_chk = QCheckBox("Require PIN for Master Reset")
+        self.reset_pin_chk.setChecked(self.settings.execution.require_reset_pin)
+
         refresh_btn = QPushButton(" Refresh Models")
         refresh_btn.setObjectName("OutlinePurpleButton")
         refresh_btn.setIcon(svg_icon("refresh", "#ddd6fe", 14))
@@ -214,6 +220,7 @@ class SettingsScreen(QWidget):
             ("eye", "Vision", self.vision_chk, None),
             ("globe", "Browser Engine", make_icon_input(self.browser_combo, "globe"), None),
             ("palette", "Theme", make_icon_input(self.theme_combo, "palette"), None),
+            ("lock", "Master Reset PIN", self.reset_pin_chk, None),
         ]
 
         for r_idx, (ic_name, label_txt, field_widget, extra_btn) in enumerate(rows):
@@ -285,6 +292,7 @@ class SettingsScreen(QWidget):
         self.settings.ollama.enable_vision = self.vision_chk.isChecked()
         self.settings.execution.max_actions = self.max_actions_spin.value()
         self.settings.execution.browser_type = self.browser_combo.currentText()
+        self.settings.execution.require_reset_pin = self.reset_pin_chk.isChecked()
         QMessageBox.information(self, "Settings Applied", "Settings updated for upcoming test runs.")
 
     def _backup(self) -> None:
@@ -301,7 +309,7 @@ class SettingsScreen(QWidget):
 
     def _master_reset(self) -> None:
         db = self.db or DatabaseManager()
-        dlg = MasterResetDialog(db, self)
+        dlg = MasterResetDialog(db, self, require_pin=self.reset_pin_chk.isChecked())
         if dlg.exec() and self.on_master_reset:
             self.on_master_reset()
 

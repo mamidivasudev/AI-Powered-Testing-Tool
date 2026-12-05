@@ -106,6 +106,7 @@ class ExecutionConfig(BaseModel):
     heal_min_confidence: float = 0.8
     healing_policy: str = "auto_low_risk"  # disabled | suggest_only | require_approval | auto_low_risk
     auto_save_recording_on_pass: bool = True
+    require_reset_pin: bool = False
 
 
 class AppSettings(BaseModel):

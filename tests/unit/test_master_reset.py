@@ -35,8 +35,8 @@ def test_master_reset_pin_and_selective_categories(tmp_path: Path) -> None:
     assert len(db.list_runs()) == 1
     assert len(TestCaseService(db).list_all()) == 1
 
-    # Selective reset of executions only
-    svc.reset(["executions"], pin=MASTER_RESET_PIN)
+    # Selective reset with require_pin=False works when PIN toggle is off
+    svc.reset(["executions"], require_pin=False)
     assert len(db.list_runs()) == 0
     assert len(TestCaseService(db).list_all()) == 1
     assert len(DatasetService(db).list_datasets()) == 1
