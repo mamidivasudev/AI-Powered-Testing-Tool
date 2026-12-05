@@ -268,15 +268,28 @@ class ReplayEngine:
         locator_str: str | None,
         rendered_val: str,
         browser: BrowserEngine,
+        runtime_vars: dict[str, str] | None = None,
+        variable_name: str = "",
+        run_id: str = "replay",
+        screenshots: list[str] | None = None,
     ) -> None:
         if action == "navigate":
             browser.navigate(rendered_val)
         elif action == "click":
             assert locator_str is not None
             browser.click(locator_str)
+        elif action == "double_click":
+            assert locator_str is not None
+            browser.double_click(locator_str)
+        elif action == "right_click":
+            assert locator_str is not None
+            browser.right_click(locator_str)
         elif action == "fill":
             assert locator_str is not None
             browser.fill(locator_str, rendered_val)
+        elif action == "clear_input":
+            assert locator_str is not None
+            browser.clear_input(locator_str)
         elif action == "select_option":
             assert locator_str is not None
             browser.select_option(locator_str, rendered_val)
@@ -291,10 +304,31 @@ class ReplayEngine:
         elif action == "hover":
             assert locator_str is not None
             browser.hover(locator_str)
+        elif action == "scroll":
+            browser.scroll(direction=rendered_val or "down")
+        elif action == "wait_for_element":
+            assert locator_str is not None
+            browser.wait_for_element(locator_str)
         elif action == "wait_for_text":
             browser.wait_for_text(rendered_val)
+        elif action == "wait_for_url":
+            browser.wait_for_url(rendered_val)
+        elif action == "switch_tab":
+            browser.switch_tab(int(rendered_val or "0"))
         elif action == "switch_frame":
             browser.switch_frame(rendered_val or "main")
+        elif action == "take_screenshot":
+            shot = browser.screenshot(SCREENSHOTS_DIR / f"{run_id}_checkpoint_{len(screenshots or []) + 1}.png")
+            if shot and screenshots is not None:
+                screenshots.append(shot)
+        elif action == "extract_value":
+            assert locator_str is not None
+            extracted = browser.read_text(locator_str)
+            if runtime_vars is not None and variable_name:
+                runtime_vars[variable_name] = extracted
+        elif action == "set_variable":
+            if runtime_vars is not None and variable_name:
+                runtime_vars[variable_name] = rendered_val
         else:
             raise ValueError(f"Unsupported replay action: {action}")
 
@@ -455,8 +489,11 @@ class ReplayEngine:
             action_performed = False
             needs_update = False
             resolved_challenges: set[str] = set()
+            runtime_vars: dict[str, str] = {}
 
             for step in recording.steps:
+                if not step.enabled:
+                    continue
                 if pause_event.is_set() and not stop_event.is_set():
                     emit({"type": "status", "text": "Replay paused..."})
                     paused_at = time.monotonic()
@@ -488,6 +525,8 @@ class ReplayEngine:
                     resolved_challenges.add(challenge_key)
 
                 rendered_val = render_step_value(step.value, secrets, dataset_row)
+                for vk, vv in runtime_vars.items():
+                    rendered_val = rendered_val.replace(f"{{{{{vk}}}}}", vv)
                 if step.action == "navigate":
                     nav_decision = safety.validate_url(rendered_val)
                     if not nav_decision.allowed:
@@ -507,14 +546,32 @@ class ReplayEngine:
                     steps_log.append(rec)
                     continue
 
-                if step.action in ("press_key", "wait_for_text", "switch_frame"):
+                if step.action in (
+                    "press_key",
+                    "wait_for_text",
+                    "wait_for_url",
+                    "scroll",
+                    "switch_tab",
+                    "switch_frame",
+                    "take_screenshot",
+                    "set_variable",
+                ):
                     if step.action == "press_key":
                         obs_now = self.observer.observe(browser.active_target)
                         key_dec = safety.validate_key_press(rendered_val or "Enter", obs_now)
                         if not key_dec.allowed:
                             return build_report(ExecutionStatus.BLOCKED, key_dec.reason)
-                    self._execute_browser_action(step.action, None, rendered_val, browser)
-                    if step.action != "wait_for_text":
+                    self._execute_browser_action(
+                        step.action,
+                        None,
+                        rendered_val,
+                        browser,
+                        runtime_vars=runtime_vars,
+                        variable_name=step.variable_name,
+                        run_id=run_id,
+                        screenshots=screenshots,
+                    )
+                    if step.action not in ("wait_for_text", "wait_for_url", "take_screenshot", "set_variable"):
                         action_performed = True
                     steps_log.append(
                         ExecutionStepRecord(
@@ -675,7 +732,16 @@ class ReplayEngine:
                     if appr == ApprovalDecision.STOP:
                         return build_report(ExecutionStatus.CANCELLED, "STOPPED by human reviewer")
 
-                self._execute_browser_action(step.action, locator_str, rendered_val, browser)
+                self._execute_browser_action(
+                    step.action,
+                    locator_str,
+                    rendered_val,
+                    browser,
+                    runtime_vars=runtime_vars,
+                    variable_name=step.variable_name,
+                    run_id=run_id,
+                    screenshots=screenshots,
+                )
                 self._apply_wait(step, browser)
                 action_performed = True
 

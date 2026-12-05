@@ -222,6 +222,15 @@ class ManualRecorder:
     def resume(self) -> None:
         self.paused = False
 
+    def undo_last_step(self) -> bool:
+        """Remove the most recently recorded step, if any."""
+        if self.builder is not None and self.builder._steps:
+            self.builder._steps.pop()
+            if self.on_step:
+                self.on_step(self.step_count)
+            return True
+        return False
+
     def poll(self, timeout_ms: int = 100) -> None:
         """Pump Playwright events while waiting for user interaction."""
         if self.browser is not None and self.browser._page is not None:

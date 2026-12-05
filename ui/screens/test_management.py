@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 import json
 import threading
 from pathlib import Path
 from typing import Any, Callable
+from uuid import uuid4
 
 from PySide6.QtCore import QObject, QSize, Qt, Signal
 
@@ -37,12 +39,28 @@ from PySide6.QtWidgets import (
 from config.settings import AppSettings, REPORTS_DIR
 from core.agent.orchestrator import AgentOrchestrator
 from core.credentials.manager import CredentialManager
-from core.models import AssertionSpec, AssertionType, ExecutionReport, Recording
+from core.models import (
+    AssertionOutcome,
+    AssertionSpec,
+    AssertionType,
+    ExecutionReport,
+    ExecutionStatus,
+    ExecutionStepRecord,
+    RecordedLocator,
+    RecordedStep,
+    Recording,
+)
+from core.observation.element_picker import ElementPicker
 from core.recording.exporters import export_playwright_python, export_recording_json
 from database.repositories.db import DatabaseManager
 from reporting.exporters.exporter import ReportExporter
 from services.datasets.service import DatasetService
 from services.recordings.service import RecordingService
+from services.test_cases.keyword_parser import (
+    import_test_cases_from_file,
+    parse_bdd_text,
+    parse_keyword_script,
+)
 from services.test_cases.service import TestCaseService
 from services.test_suites.service import TestSuiteService
 from ui.components.widgets import (
@@ -146,6 +164,147 @@ class AssertionEditDialog(QDialog):
         )
 
 
+_STEP_ACTIONS = [
+    ("OPEN_URL (navigate)", "navigate"),
+    ("CLICK (click)", "click"),
+    ("DOUBLE_CLICK (double_click)", "double_click"),
+    ("RIGHT_CLICK (right_click)", "right_click"),
+    ("FILL (fill)", "fill"),
+    ("CLEAR (clear_input)", "clear_input"),
+    ("SELECT_OPTION (select_option)", "select_option"),
+    ("CHECK (check)", "check"),
+    ("UNCHECK (uncheck)", "uncheck"),
+    ("PRESS_KEY (press_key)", "press_key"),
+    ("HOVER (hover)", "hover"),
+    ("SCROLL (scroll)", "scroll"),
+    ("WAIT_FOR_ELEMENT (wait_for_element)", "wait_for_element"),
+    ("WAIT_FOR_TEXT (wait_for_text)", "wait_for_text"),
+    ("WAIT_FOR_URL (wait_for_url)", "wait_for_url"),
+    ("SWITCH_TAB (switch_tab)", "switch_tab"),
+    ("SWITCH_FRAME (switch_frame)", "switch_frame"),
+    ("TAKE_SCREENSHOT (take_screenshot)", "take_screenshot"),
+    ("EXTRACT_VALUE (extract_value)", "extract_value"),
+    ("SET_VARIABLE (set_variable)", "set_variable"),
+]
+
+
+class StepEditDialog(QDialog):
+    """Add or edit a No-Code RecordedStep with optional Visual Element Inspector."""
+
+    def __init__(
+        self,
+        base_url: str = "",
+        step: RecordedStep | None = None,
+        index: int = 1,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.base_url = base_url
+        self._step = step
+        self._index = index
+        self._picked_fp: dict[str, Any] = dict(step.element_fingerprint) if step else {}
+        self._picked_locs: list[RecordedLocator] = list(step.locators) if step else []
+        self.setWindowTitle("Edit Step" if step else "Add No-Code Step")
+        self.setMinimumWidth(500)
+
+        lay = QVBoxLayout(self)
+        form = QFormLayout()
+        form.setSpacing(8)
+
+        self.action_combo = QComboBox()
+        for label, act in _STEP_ACTIONS:
+            self.action_combo.addItem(label, act)
+        if step:
+            idx = self.action_combo.findData(step.action)
+            if idx >= 0:
+                self.action_combo.setCurrentIndex(idx)
+
+        loc_row = QHBoxLayout()
+        self.locator_in = QLineEdit(step.locators[0].value if (step and step.locators) else "")
+        self.locator_in.setPlaceholderText("CSS, role=, [data-testid=...], or click Pick Element")
+        pick_btn = QPushButton("Pick Element")
+        pick_btn.setObjectName("OutlinePurpleButton")
+        pick_btn.clicked.connect(self._pick_element)
+        loc_row.addWidget(self.locator_in, stretch=1)
+        loc_row.addWidget(pick_btn)
+
+        self.value_in = QLineEdit(step.value if step else "")
+        self.value_in.setPlaceholderText("Input value, URL, {{PLACEHOLDER}}, or key")
+        self.var_in = QLineEdit(step.variable_name if step else "")
+        self.var_in.setPlaceholderText("Optional variable name (for extract_value / set_variable)")
+        self.wait_combo = QComboBox()
+        self.wait_combo.addItems(["load", "none", "network_idle", "url_change", "text"])
+        if step:
+            self.wait_combo.setCurrentText(step.wait_after)
+        self.comment_in = QLineEdit(step.comment if step else "")
+        self.comment_in.setPlaceholderText("Optional step note / comment")
+        self.enabled_chk = QCheckBox("Enabled")
+        self.enabled_chk.setChecked(step.enabled if step else True)
+        self.cleanup_chk = QCheckBox("Cleanup Step (runs in teardown)")
+        self.cleanup_chk.setChecked(step.is_cleanup if step else False)
+
+        form.addRow("Action Keyword", self.action_combo)
+        form.addRow("Target Locator", loc_row)
+        form.addRow("Value / URL / Key", self.value_in)
+        form.addRow("Variable Name", self.var_in)
+        form.addRow("Wait After", self.wait_combo)
+        form.addRow("Comment", self.comment_in)
+        form.addRow("", self.enabled_chk)
+        form.addRow("", self.cleanup_chk)
+        lay.addLayout(form)
+
+        row = QHBoxLayout()
+        ok_b = QPushButton("Save Step")
+        ok_b.setObjectName("PrimaryButton")
+        ok_b.clicked.connect(self.accept)
+        cancel_b = QPushButton("Cancel")
+        cancel_b.setObjectName("SecondaryButton")
+        cancel_b.clicked.connect(self.reject)
+        row.addStretch()
+        row.addWidget(cancel_b)
+        row.addWidget(ok_b)
+        lay.addLayout(row)
+
+    def _pick_element(self) -> None:
+        url = self.base_url.strip()
+        if not url:
+            url, ok = QInputDialog.getText(self, "Target URL", "Enter URL to open in Element Picker:")
+            if not ok or not url.strip():
+                return
+            url = url.strip()
+        try:
+            picked = ElementPicker(AppSettings()).pick(url)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "Element Picker", str(exc))
+            return
+        if picked and picked.locators:
+            self._picked_locs = picked.locators
+            self._picked_fp = picked.fingerprint
+            self.locator_in.setText(picked.locators[0].value)
+
+    def to_step(self) -> RecordedStep:
+        loc_txt = self.locator_in.text().strip()
+        locs = list(self._picked_locs)
+        if loc_txt and (not locs or locs[0].value != loc_txt):
+            locs = [RecordedLocator(strategy="css", value=loc_txt)] + [l for l in locs if l.value != loc_txt]
+        elif not loc_txt:
+            locs = []
+        return RecordedStep(
+            step_id=self._step.step_id if self._step else uuid4().hex[:8],
+            index=self._index,
+            action=self.action_combo.currentData(),
+            locators=locs,
+            value=self.value_in.text(),
+            element_fingerprint=self._picked_fp,
+            wait_after=self.wait_combo.currentText(),  # type: ignore[arg-type]
+            enabled=self.enabled_chk.isChecked(),
+            comment=self.comment_in.text().strip(),
+            is_cleanup=self.cleanup_chk.isChecked(),
+            variable_name=self.var_in.text().strip(),
+            source=self._step.source if self._step else "builder",
+        )
+
+
 class ViewStepsDialog(QDialog):
     """View, edit/reorder/delete steps & assertions, and export a Recording as Playwright .py or JSON."""
 
@@ -153,20 +312,34 @@ class ViewStepsDialog(QDialog):
         super().__init__(parent)
         self.rec = rec.model_copy(deep=True)
         self.rec_svc = rec_svc
-        self.setWindowTitle(f"Recording v{rec.version} Editor ({rec.source})")
-        self.resize(860, 520)
+        self.setWindowTitle(f"Recording v{rec.version} Step & Assertion Builder ({rec.source})")
+        self.resize(900, 560)
 
         lay = QVBoxLayout(self)
         self.tabs = QTabWidget()
 
-        # Tab 1: Steps
+        # Tab 1: Steps (No-Code Builder)
         steps_tab = QWidget()
         s_lay = QVBoxLayout(steps_tab)
-        self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(["#", "Action", "Target Label", "Value (Placeholders)", "Wait"])
-        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.table = QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(["#", "Enabled", "Action", "Target Label", "Value (Placeholders)", "Wait"])
         self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
         s_lay.addWidget(self.table)
+
+        step_btns1 = QHBoxLayout()
+        for label, cb in [
+            ("Add Step", self._add_step),
+            ("Insert Step", self._insert_step),
+            ("Edit Step", self._edit_step),
+            ("Duplicate", self._dup_step),
+            ("Toggle Enable", self._toggle_step),
+        ]:
+            b = QPushButton(label)
+            b.setObjectName("OutlinePurpleButton" if label == "Add Step" else "SecondaryButton")
+            b.clicked.connect(cb)
+            step_btns1.addWidget(b)
+        s_lay.addLayout(step_btns1)
 
         step_btns = QHBoxLayout()
         for label, cb in [
@@ -241,10 +414,52 @@ class ViewStepsDialog(QDialog):
                 or (s.locators[0].value if s.locators else "")
             )
             self.table.setItem(r, 0, QTableWidgetItem(str(s.index)))
-            self.table.setItem(r, 1, QTableWidgetItem(s.action))
-            self.table.setItem(r, 2, QTableWidgetItem(str(target)))
-            self.table.setItem(r, 3, QTableWidgetItem(s.value))
-            self.table.setItem(r, 4, QTableWidgetItem(s.wait_after))
+            self.table.setItem(r, 1, QTableWidgetItem("Yes" if s.enabled else "No"))
+            self.table.setItem(r, 2, QTableWidgetItem(s.action))
+            self.table.setItem(r, 3, QTableWidgetItem(str(target)))
+            self.table.setItem(r, 4, QTableWidgetItem(s.value))
+            self.table.setItem(r, 5, QTableWidgetItem(s.wait_after))
+
+    def _add_step(self) -> None:
+        dlg = StepEditDialog(base_url=self.rec.base_url, index=len(self.rec.steps) + 1, parent=self)
+        if dlg.exec():
+            self.rec.steps.append(dlg.to_step())
+            self._populate()
+            self._populate_assertions()
+
+    def _insert_step(self) -> None:
+        r = self.table.currentRow()
+        pos = r if 0 <= r < len(self.rec.steps) else len(self.rec.steps)
+        dlg = StepEditDialog(base_url=self.rec.base_url, index=pos + 1, parent=self)
+        if dlg.exec():
+            self.rec.steps.insert(pos, dlg.to_step())
+            self._populate()
+            self._populate_assertions()
+
+    def _edit_step(self) -> None:
+        r = self.table.currentRow()
+        if not (0 <= r < len(self.rec.steps)):
+            return
+        dlg = StepEditDialog(base_url=self.rec.base_url, step=self.rec.steps[r], index=r + 1, parent=self)
+        if dlg.exec():
+            self.rec.steps[r] = dlg.to_step()
+            self._populate()
+            self._populate_assertions()
+
+    def _dup_step(self) -> None:
+        r = self.table.currentRow()
+        if 0 <= r < len(self.rec.steps):
+            cp = self.rec.steps[r].model_copy(deep=True)
+            cp.step_id = uuid4().hex[:8]
+            self.rec.steps.insert(r + 1, cp)
+            self._populate()
+            self._populate_assertions()
+
+    def _toggle_step(self) -> None:
+        r = self.table.currentRow()
+        if 0 <= r < len(self.rec.steps):
+            self.rec.steps[r].enabled = not self.rec.steps[r].enabled
+            self._populate()
 
     def _populate_assertions(self) -> None:
         step_map = {s.step_id: f"After Step {s.index}" for s in self.rec.steps}
@@ -351,6 +566,146 @@ class ViewStepsDialog(QDialog):
             QMessageBox.information(self, "Exported", f"Saved Recording JSON to:\n{path}")
 
 
+class ManualTestExecutionDialog(QDialog):
+    """Manual QA step-by-step execution workspace generating a standard ExecutionReport."""
+
+    def __init__(
+        self,
+        test_case,
+        db: DatabaseManager,
+        recording: Recording | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.tc = test_case
+        self.db = db
+        self.rec = recording
+        self.setWindowTitle(f"Manual Test Execution — {test_case.name}")
+        self.resize(920, 540)
+        self._started_at = datetime.now().isoformat(timespec="seconds")
+        self._attachments: list[str] = []
+
+        lay = QVBoxLayout(self)
+        hdr = QLabel(f"<b>Test Case #{test_case.id}:</b> {test_case.name} &nbsp;|&nbsp; <b>URL:</b> {test_case.url or '(none)'}")
+        hdr.setWordWrap(True)
+        lay.addWidget(hdr)
+
+        self.table = QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(
+            ["#", "Action / Step", "Test Data", "Expected Result", "Actual Result", "Status"]
+        )
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        lay.addWidget(self.table)
+
+        rows_data: list[tuple[str, str, str]] = []
+        if recording and recording.steps:
+            for s in recording.steps:
+                if not s.enabled:
+                    continue
+                target = s.locators[0].value if s.locators else ""
+                rows_data.append((f"{s.action} {target}".strip(), s.value, s.comment or ""))
+        else:
+            for line in (test_case.instruction or "").splitlines():
+                if line.strip():
+                    rows_data.append((line.strip(), "", ""))
+        if not rows_data:
+            rows_data.append((test_case.instruction or "Execute test case", "", test_case.expected_results))
+
+        for idx, (act, data_txt, exp_txt) in enumerate(rows_data, start=1):
+            r = self.table.rowCount()
+            self.table.insertRow(r)
+            self.table.setRowHeight(r, 38)
+            self.table.setItem(r, 0, QTableWidgetItem(str(idx)))
+            self.table.setItem(r, 1, QTableWidgetItem(act))
+            self.table.setItem(r, 2, QTableWidgetItem(data_txt))
+            self.table.setItem(r, 3, QTableWidgetItem(exp_txt or test_case.expected_results))
+            self.table.setItem(r, 4, QTableWidgetItem(""))
+            st_combo = QComboBox()
+            st_combo.addItems(["PASS", "FAIL", "BLOCKED", "NOT RUN"])
+            self.table.setCellWidget(r, 5, st_combo)
+
+        btn_row = QHBoxLayout()
+        attach_btn = QPushButton("Attach Screenshot...")
+        attach_btn.setObjectName("SecondaryButton")
+        attach_btn.clicked.connect(self._attach_screenshot)
+        save_btn = QPushButton("Complete & Save Report")
+        save_btn.setObjectName("PrimaryButton")
+        save_btn.clicked.connect(self._complete_run)
+        btn_row.addWidget(attach_btn)
+        btn_row.addStretch()
+        btn_row.addWidget(save_btn)
+        lay.addLayout(btn_row)
+
+    def _attach_screenshot(self) -> None:
+        path_str, _ = QFileDialog.getOpenFileName(self, "Attach Screenshot", "", "Images (*.png *.jpg *.jpeg)")
+        if path_str:
+            self._attachments.append(path_str)
+            QMessageBox.information(self, "Attached", f"Attached screenshot: {Path(path_str).name}")
+
+    def _complete_run(self) -> None:
+        steps: list[ExecutionStepRecord] = []
+        outcomes: list[AssertionOutcome] = []
+        statuses: list[str] = []
+        for r in range(self.table.rowCount()):
+            act = self.table.item(r, 1).text()
+            actual = self.table.item(r, 4).text().strip()
+            exp = self.table.item(r, 3).text().strip()
+            st = self.table.cellWidget(r, 5).currentText()  # type: ignore[union-attr]
+            statuses.append(st)
+            steps.append(
+                ExecutionStepRecord(
+                    step_number=r + 1,
+                    phase="MANUAL",
+                    tool_name="manual_step",
+                    result_summary=f"{act} -> {actual or st}",
+                    status="OK" if st == "PASS" else st,
+                    source="manual",
+                    url=self.tc.url,
+                )
+            )
+            if exp:
+                outcomes.append(
+                    AssertionOutcome(
+                        assertion_id=f"M{r + 1}",
+                        passed=(st == "PASS"),
+                        expected_value=exp,
+                        actual_value=actual or st,
+                        evidence=f"Manual tester marked step {r + 1} as {st}",
+                    )
+                )
+
+        if "FAIL" in statuses:
+            overall = ExecutionStatus.FAIL
+        elif "BLOCKED" in statuses:
+            overall = ExecutionStatus.BLOCKED
+        elif all(s == "PASS" for s in statuses) and statuses:
+            overall = ExecutionStatus.PASS
+        else:
+            overall = ExecutionStatus.INCOMPLETE
+
+        run_id = uuid4().hex[:12]
+        rep = ExecutionReport(
+            run_id=run_id,
+            objective=self.tc.instruction,
+            url=self.tc.url,
+            status=overall,
+            mode="manual",
+            started_at=self._started_at,
+            ended_at=datetime.now().isoformat(timespec="seconds"),
+            total_actions=len(steps),
+            steps=steps,
+            assertions=outcomes,
+            screenshots=list(self._attachments),
+            summary=f"Manual execution finished with status {overall.value}",
+        )
+        REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+        (REPORTS_DIR / f"report_{run_id}.json").write_text(rep.model_dump_json(indent=2), encoding="utf-8")
+        self.db.save_execution_report(rep, project_name=self.tc.project_name, test_case_id=self.tc.id)
+        QMessageBox.information(self, "Manual Run Saved", f"Report {run_id} saved ({overall.value}).")
+        self.accept()
+
+
 class TestCasesScreen(QWidget):
     """Create, edit, duplicate, delete, and manage Recordings for Test Cases."""
 
@@ -416,9 +771,11 @@ class TestCasesScreen(QWidget):
 
         rec_row = QHBoxLayout()
         for lbl, ic, cb in [
-            ("View Steps", "list", self._view_steps),
-            ("Delete Recording", "trash", self._delete_recording),
-            ("Activate Version", "check_circle", self._activate_version),
+            ("Step Builder", "list", self._open_step_builder),
+            ("Run Manually", "play", self._run_manually),
+            ("Import", "upload", self._import_cases_or_keywords),
+            ("Delete Rec", "trash", self._delete_recording),
+            ("Activate Ver", "check_circle", self._activate_version),
         ]:
             b = QPushButton(f" {lbl}")
             b.setObjectName("OutlinePurpleButton")
@@ -429,35 +786,78 @@ class TestCasesScreen(QWidget):
         cols.addWidget(left_card, stretch=1)
 
         right_card, right_lay = make_card("Create / Edit Test Case", icon_name="edit")
+        editor_tabs = QTabWidget()
+
+        # Tab 1: Overview
+        ov_tab = QWidget()
+        ov_lay = QVBoxLayout(ov_tab)
         self.name_in = QLineEdit()
         self.name_in.setPlaceholderText("Enter test case name...")
         self.module_in = QLineEdit("General")
+        self.submodule_in = QLineEdit()
+        self.submodule_in.setPlaceholderText("Optional submodule")
         self.url_in = QLineEdit()
         self.url_in.setPlaceholderText("https://app.example.com/path")
         self.priority_in = QComboBox()
         self.priority_in.addItems(["High", "Medium", "Low"])
         self.expected_in = QLineEdit()
         self.expected_in.setPlaceholderText("Expected text or assertion | separated")
-        self.inst_in = QTextEdit()
-        self.inst_in.setMaximumHeight(100)
-        self.inst_in.setPlaceholderText("Describe the test steps in natural language...")
-
-        for lbl, w, ic in [
-            ("Name", make_icon_input(self.name_in, "tag"), None),
-            ("Module", make_icon_input(self.module_in, "projects"), None),
-            ("Target URL", make_icon_input(self.url_in, "globe"), None),
-            ("Priority", make_icon_input(self.priority_in, "alert_circle"), None),
-            ("Expected Result(s) (| separated)", make_icon_input(self.expected_in, "check_circle"), None),
+        for lbl, w in [
+            ("Name", make_icon_input(self.name_in, "tag")),
+            ("Module", make_icon_input(self.module_in, "projects")),
+            ("Submodule", make_icon_input(self.submodule_in, "projects")),
+            ("Target URL", make_icon_input(self.url_in, "globe")),
+            ("Priority", make_icon_input(self.priority_in, "alert_circle")),
+            ("Expected Result(s) (| separated)", make_icon_input(self.expected_in, "check_circle")),
         ]:
             fl = QLabel(lbl)
             fl.setObjectName("CardLabel")
-            right_lay.addWidget(fl)
-            right_lay.addWidget(w)
+            ov_lay.addWidget(fl)
+            ov_lay.addWidget(w)
+        ov_lay.addStretch()
+        editor_tabs.addTab(ov_tab, "Overview")
 
-        inst_lbl = QLabel("Natural Language Instruction")
-        inst_lbl.setObjectName("CardLabel")
-        right_lay.addWidget(inst_lbl)
-        right_lay.addWidget(self.inst_in)
+        # Tab 2: Pre/Post & Instruction
+        inst_tab = QWidget()
+        it_lay = QVBoxLayout(inst_tab)
+        self.pre_in = QLineEdit()
+        self.pre_in.setPlaceholderText("Preconditions (e.g. User account exists)")
+        self.post_in = QLineEdit()
+        self.post_in.setPlaceholderText("Postconditions (e.g. Session cleaned up)")
+        self.inst_in = QTextEdit()
+        self.inst_in.setPlaceholderText("Describe the test steps in natural language or Given/When/Then...")
+        for lbl, w in [
+            ("Preconditions", self.pre_in),
+            ("Postconditions", self.post_in),
+            ("Natural Language Instruction", self.inst_in),
+        ]:
+            fl = QLabel(lbl)
+            fl.setObjectName("CardLabel")
+            it_lay.addWidget(fl)
+            it_lay.addWidget(w)
+        editor_tabs.addTab(inst_tab, "Steps & Preconditions")
+
+        # Tab 3: Lifecycle & Mode
+        lc_tab = QWidget()
+        lc_lay = QFormLayout(lc_tab)
+        self.test_type_in = QComboBox()
+        self.test_type_in.addItems(["Functional", "Regression", "Smoke", "Negative", "E2E"])
+        self.exec_mode_in = QComboBox()
+        self.exec_mode_in.addItems(["auto", "ai", "replay", "manual"])
+        self.lifecycle_in = QComboBox()
+        self.lifecycle_in.addItems(["Draft", "Ready for Review", "Approved", "Active", "Deprecated", "Archived"])
+        self.tester_in = QLineEdit()
+        self.reviewer_in = QLineEdit()
+        self.tags_in = QLineEdit()
+        lc_lay.addRow("Test Type", self.test_type_in)
+        lc_lay.addRow("Execution Mode", self.exec_mode_in)
+        lc_lay.addRow("Lifecycle Status", self.lifecycle_in)
+        lc_lay.addRow("Assigned Tester", self.tester_in)
+        lc_lay.addRow("Reviewed By", self.reviewer_in)
+        lc_lay.addRow("Tags", self.tags_in)
+        editor_tabs.addTab(lc_tab, "Lifecycle & Mode")
+
+        right_lay.addWidget(editor_tabs, stretch=1)
 
         save_row = QHBoxLayout()
         new_btn = QPushButton(" Save as New")
@@ -509,10 +909,19 @@ class TestCasesScreen(QWidget):
             tc = self._filtered_cases[row]
             self.name_in.setText(tc.name)
             self.module_in.setText(tc.module)
+            self.submodule_in.setText(getattr(tc, "submodule", ""))
             self.url_in.setText(tc.url)
             self.priority_in.setCurrentText(tc.priority)
             self.expected_in.setText(tc.expected_results)
+            self.pre_in.setText(getattr(tc, "preconditions", ""))
+            self.post_in.setText(getattr(tc, "postconditions", ""))
             self.inst_in.setPlainText(tc.instruction)
+            self.test_type_in.setCurrentText(getattr(tc, "test_type", "Functional"))
+            self.exec_mode_in.setCurrentText(getattr(tc, "execution_mode", "auto"))
+            self.lifecycle_in.setCurrentText(getattr(tc, "lifecycle_status", "Draft"))
+            self.tester_in.setText(getattr(tc, "assigned_tester", ""))
+            self.reviewer_in.setText(getattr(tc, "reviewed_by", ""))
+            self.tags_in.setText(getattr(tc, "tags", ""))
 
     def _create(self) -> None:
         if not self.name_in.text().strip() or not self.inst_in.toPlainText().strip():
@@ -525,6 +934,15 @@ class TestCasesScreen(QWidget):
             url=self.url_in.text(),
             module=self.module_in.text(),
             priority=self.priority_in.currentText(),
+            tags=self.tags_in.text(),
+            submodule=self.submodule_in.text(),
+            test_type=self.test_type_in.currentText(),
+            preconditions=self.pre_in.text(),
+            postconditions=self.post_in.text(),
+            execution_mode=self.exec_mode_in.currentText(),
+            lifecycle_status=self.lifecycle_in.currentText(),
+            assigned_tester=self.tester_in.text(),
+            reviewed_by=self.reviewer_in.text(),
         )
         self.refresh()
 
@@ -540,6 +958,15 @@ class TestCasesScreen(QWidget):
             url=self.url_in.text(),
             module=self.module_in.text(),
             priority=self.priority_in.currentText(),
+            tags=self.tags_in.text(),
+            submodule=self.submodule_in.text(),
+            test_type=self.test_type_in.currentText(),
+            preconditions=self.pre_in.text(),
+            postconditions=self.post_in.text(),
+            execution_mode=self.exec_mode_in.currentText(),
+            lifecycle_status=self.lifecycle_in.currentText(),
+            assigned_tester=self.tester_in.text(),
+            reviewed_by=self.reviewer_in.text(),
         )
         self.refresh()
 
@@ -561,15 +988,88 @@ class TestCasesScreen(QWidget):
             self.on_load_in_runner(tc.id, tc.url, tc.instruction, tc.expected_results)
 
     def _view_steps(self) -> None:
+        self._open_step_builder()
+
+    def _open_step_builder(self) -> None:
         tc = self._selected_case()
         if tc is None:
+            QMessageBox.information(self, "Select Test Case", "Select a test case first.")
             return
         rec = self.rec_svc.get_active(tc.id)
         if rec is None:
-            QMessageBox.information(self, "No Recording", "This test case has no active recording yet.")
-            return
+            rec = self.rec_svc.save(
+                tc.id,
+                Recording(base_url=tc.url, source="builder", steps=[], assertions=[]),
+                make_active=True,
+            )
         ViewStepsDialog(rec, self.rec_svc, self).exec()
         self.refresh()
+
+    def _run_manually(self) -> None:
+        tc = self._selected_case()
+        if tc is None:
+            QMessageBox.information(self, "Select Test Case", "Select a test case first.")
+            return
+        rec = self.rec_svc.get_active(tc.id)
+        ManualTestExecutionDialog(tc, self.svc.db, recording=rec, parent=self).exec()
+
+    def _import_cases_or_keywords(self) -> None:
+        choice, ok = QInputDialog.getItem(
+            self,
+            "Import Test Case",
+            "Source:",
+            ["Keyword Script (OPEN_URL | ...)", "BDD (Given / When / Then)", "CSV / Excel / JSON File"],
+            0,
+            False,
+        )
+        if not ok:
+            return
+        if choice.startswith("Keyword"):
+            txt, ok2 = QInputDialog.getMultiLineText(
+                self,
+                "Keyword Script",
+                "Enter lines (e.g. OPEN_URL | http://... \\n FILL | #user | demo \\n CLICK | button[type=submit] \\n ASSERT | Welcome):",
+            )
+            if not ok2 or not txt.strip():
+                return
+            try:
+                rec, exp_list = parse_keyword_script(txt, base_url=self.url_in.text().strip())
+            except ValueError as exc:
+                QMessageBox.warning(self, "Parse Error", str(exc))
+                return
+            tc = self.svc.create(
+                name=self.name_in.text().strip() or "Keyword Test Case",
+                instruction=txt.strip(),
+                expected_results=" | ".join(exp_list),
+                url=rec.base_url,
+                automation_status="Automated",
+            )
+            self.rec_svc.save(tc.id, rec, make_active=True)
+            self.refresh()
+        elif choice.startswith("BDD"):
+            txt, ok2 = QInputDialog.getMultiLineText(
+                self,
+                "BDD Given / When / Then",
+                "Enter Given/When/Then scenario:",
+            )
+            if not ok2 or not txt.strip():
+                return
+            inst, exp = parse_bdd_text(txt)
+            self.inst_in.setPlainText(inst)
+            self.expected_in.setText(exp)
+        else:
+            path_str, _ = QFileDialog.getOpenFileName(self, "Import Test Cases", "", "Files (*.csv *.xlsx *.json)")
+            if not path_str:
+                return
+            rows = import_test_cases_from_file(Path(path_str))
+            for r in rows:
+                name = str(r.get("name") or r.get("Name") or "Imported Case")
+                inst = str(r.get("instruction") or r.get("Instruction") or name)
+                exp = str(r.get("expected_results") or r.get("Expected") or "")
+                url = str(r.get("url") or r.get("URL") or "")
+                self.svc.create(name=name, instruction=inst, expected_results=exp, url=url)
+            self.refresh()
+            QMessageBox.information(self, "Imported", f"Imported {len(rows)} test case(s).")
 
     def _delete_recording(self) -> None:
         tc = self._selected_case()

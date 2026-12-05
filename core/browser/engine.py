@@ -296,6 +296,19 @@ class BrowserEngine:
         loc = self.resolve_unique(locator_str)
         loc.hover(timeout=self.config.action_timeout_ms)
 
+    def double_click(self, locator_str: str) -> None:
+        loc = self.resolve_unique(locator_str)
+        loc.wait_for(state="visible", timeout=self.config.action_timeout_ms)
+        loc.dblclick(timeout=self.config.action_timeout_ms)
+
+    def right_click(self, locator_str: str) -> None:
+        loc = self.resolve_unique(locator_str)
+        loc.wait_for(state="visible", timeout=self.config.action_timeout_ms)
+        loc.click(button="right", timeout=self.config.action_timeout_ms)
+
+    def wait_for_url(self, pattern: str, timeout_ms: int | None = None) -> None:
+        self.page.wait_for_url(f"**{pattern}**" if "*" not in pattern else pattern, timeout=timeout_ms or self.config.navigation_timeout_ms)
+
     def read_text(self, locator_str: str) -> str:
         loc = self.resolve_unique(locator_str)
         return loc.inner_text(timeout=self.config.action_timeout_ms)

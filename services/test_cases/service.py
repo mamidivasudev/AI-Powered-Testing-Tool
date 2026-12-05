@@ -26,17 +26,41 @@ class TestCaseService:
         priority: str = "Medium",
         tags: str = "",
         description: str = "",
+        submodule: str = "",
+        test_scenario: str = "",
+        test_objective: str = "",
+        test_type: str = "Functional",
+        preconditions: str = "",
+        postconditions: str = "",
+        execution_mode: str = "auto",
+        lifecycle_status: str = "Draft",
+        automation_status: str = "Manual",
+        created_by: str = "QA Tester",
+        assigned_tester: str = "",
+        reviewed_by: str = "",
     ) -> TestCaseRow:
         with self.db.session() as db:
             tc = TestCaseRow(
                 project_name=project_name,
                 name=name.strip(),
                 module=module.strip(),
+                submodule=submodule.strip(),
+                test_scenario=test_scenario.strip(),
+                test_objective=test_objective.strip(),
+                test_type=test_type,
                 description=description.strip(),
+                preconditions=preconditions.strip(),
+                postconditions=postconditions.strip(),
                 url=url.strip(),
                 instruction=instruction.strip(),
                 expected_results=expected_results.strip(),
                 priority=priority,
+                execution_mode=execution_mode,
+                lifecycle_status=lifecycle_status,
+                automation_status=automation_status,
+                created_by=created_by.strip(),
+                assigned_tester=assigned_tester.strip(),
+                reviewed_by=reviewed_by.strip(),
                 tags=tags.strip(),
                 version=1,
             )
@@ -65,6 +89,17 @@ class TestCaseService:
         priority: str = "Medium",
         tags: str = "",
         description: str | None = None,
+        submodule: str | None = None,
+        test_scenario: str | None = None,
+        test_objective: str | None = None,
+        test_type: str | None = None,
+        preconditions: str | None = None,
+        postconditions: str | None = None,
+        execution_mode: str | None = None,
+        lifecycle_status: str | None = None,
+        automation_status: str | None = None,
+        assigned_tester: str | None = None,
+        reviewed_by: str | None = None,
     ) -> TestCaseRow:
         with self.db.session() as db:
             tc = db.get(TestCaseRow, test_case_id)
@@ -79,6 +114,28 @@ class TestCaseService:
             tc.tags = tags.strip()
             if description is not None:
                 tc.description = description.strip()
+            if submodule is not None:
+                tc.submodule = submodule.strip()
+            if test_scenario is not None:
+                tc.test_scenario = test_scenario.strip()
+            if test_objective is not None:
+                tc.test_objective = test_objective.strip()
+            if test_type is not None:
+                tc.test_type = test_type
+            if preconditions is not None:
+                tc.preconditions = preconditions.strip()
+            if postconditions is not None:
+                tc.postconditions = postconditions.strip()
+            if execution_mode is not None:
+                tc.execution_mode = execution_mode
+            if lifecycle_status is not None:
+                tc.lifecycle_status = lifecycle_status
+            if automation_status is not None:
+                tc.automation_status = automation_status
+            if assigned_tester is not None:
+                tc.assigned_tester = assigned_tester.strip()
+            if reviewed_by is not None:
+                tc.reviewed_by = reviewed_by.strip()
             tc.version += 1
             tc.updated_at = utcnow()
             db.add(

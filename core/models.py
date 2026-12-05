@@ -205,14 +205,24 @@ class RecordedStep(BaseModel):
     action: Literal[
         "navigate",
         "click",
+        "double_click",
+        "right_click",
         "fill",
+        "clear_input",
         "select_option",
         "check",
         "uncheck",
         "press_key",
         "hover",
+        "scroll",
+        "wait_for_element",
         "wait_for_text",
+        "wait_for_url",
+        "switch_tab",
         "switch_frame",
+        "take_screenshot",
+        "extract_value",
+        "set_variable",
     ]
     locators: list[RecordedLocator] = Field(default_factory=list)
     value: str = ""
@@ -222,7 +232,11 @@ class RecordedStep(BaseModel):
     wait_after: Literal["none", "load", "network_idle", "url_change", "text"] = "load"
     wait_text: str = ""
     sensitive: bool = False
-    source: Literal["ai", "manual"] = "ai"
+    enabled: bool = True
+    comment: str = ""
+    is_cleanup: bool = False
+    variable_name: str = ""
+    source: Literal["ai", "manual", "builder", "keyword"] = "ai"
 
 
 class RecordingStats(BaseModel):
@@ -241,7 +255,7 @@ class Recording(BaseModel):
     test_case_id: int | None = None
     version: int = 1
     created_at: str = Field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
-    source: Literal["ai", "manual"] = "ai"
+    source: Literal["ai", "manual", "builder", "keyword"] = "ai"
     base_url: str = ""
     steps: list[RecordedStep] = Field(default_factory=list)
     assertions: list[AssertionSpec] = Field(default_factory=list)
@@ -271,7 +285,7 @@ class ExecutionReport(BaseModel):
     objective: str
     url: str
     status: ExecutionStatus
-    mode: Literal["ai", "replay", "hybrid"] = "ai"
+    mode: Literal["ai", "replay", "hybrid", "manual"] = "ai"
     recording_id: int | None = None
     recording: Recording | None = None
     replay_status: str = ""

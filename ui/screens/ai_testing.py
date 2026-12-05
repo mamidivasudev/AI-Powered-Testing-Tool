@@ -34,7 +34,7 @@ from config.settings import AppSettings, STORAGE_DIR
 from core.agent.orchestrator import AgentOrchestrator
 from core.approvals.intervention import InterventionOutcome, InterventionRequest
 from core.credentials.manager import CredentialManager
-from core.models import ApprovalDecision, ApprovalRequest, ExecutionReport, ExecutionStatus, Recording
+from core.models import ApprovalDecision, ApprovalRequest, AssertionSpec, ExecutionReport, ExecutionStatus, Recording
 from core.planner.planner import TestPlanner
 from core.recording.manual_recorder import ManualRecorder
 from core.replay.engine import ReplayEngine
@@ -700,19 +700,37 @@ class AITestingScreen(QWidget):
             return
 
         dlg = QDialog(self)
-        dlg.setWindowTitle("Manual Recorder")
+        dlg.setWindowTitle("Manual Recorder Toolbar")
         dlg.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
         lay = QVBoxLayout(dlg)
-        cnt_lbl = QLabel("Recorded steps: 0")
+        cnt_lbl = QLabel("Recorded steps: 0 | Assertions: 0")
         lay.addWidget(cnt_lbl)
-        row = QHBoxLayout()
+        manual_assertions: list[AssertionSpec] = []
+        cancelled = {"flag": False}
+
+        row1 = QHBoxLayout()
         pause_b = QPushButton("Pause")
         pause_b.setObjectName("SecondaryButton")
-        stop_b = QPushButton("Stop & Save")
+        undo_b = QPushButton("Undo Step")
+        undo_b.setObjectName("SecondaryButton")
+        assert_b = QPushButton("Add Assertion")
+        assert_b.setObjectName("OutlinePurpleButton")
+        row1.addWidget(pause_b)
+        row1.addWidget(undo_b)
+        row1.addWidget(assert_b)
+        lay.addLayout(row1)
+
+        row2 = QHBoxLayout()
+        cancel_b = QPushButton("Cancel")
+        cancel_b.setObjectName("DangerButton")
+        stop_b = QPushButton("Stop & Review")
         stop_b.setObjectName("PrimaryButton")
-        row.addWidget(pause_b)
-        row.addWidget(stop_b)
-        lay.addLayout(row)
+        row2.addWidget(cancel_b)
+        row2.addWidget(stop_b)
+        lay.addLayout(row2)
+
+        def _update_lbl() -> None:
+            cnt_lbl.setText(f"Recorded steps: {recorder.step_count} | Assertions: {len(manual_assertions)}")
 
         def toggle_p() -> None:
             if recorder.paused:
@@ -722,14 +740,34 @@ class AITestingScreen(QWidget):
                 recorder.pause()
                 pause_b.setText("Resume")
 
+        def undo_s() -> None:
+            recorder.undo_last_step()
+            _update_lbl()
+
+        def add_assert() -> None:
+            from ui.screens.test_management import AssertionEditDialog
+
+            steps_now = list(recorder.builder._steps) if recorder.builder is not None else []
+            adlg = AssertionEditDialog(steps_now, default_id=f"A{len(manual_assertions) + 1}", parent=dlg)
+            if adlg.exec():
+                manual_assertions.append(adlg.to_spec())
+                _update_lbl()
+
+        def on_cancel() -> None:
+            cancelled["flag"] = True
+            dlg.reject()
+
         pause_b.clicked.connect(toggle_p)
+        undo_b.clicked.connect(undo_s)
+        assert_b.clicked.connect(add_assert)
+        cancel_b.clicked.connect(on_cancel)
         stop_b.clicked.connect(dlg.accept)
 
         timer = QTimer(dlg)
         def tick() -> None:
             try:
                 recorder.poll(80)
-                cnt_lbl.setText(f"Recorded steps: {recorder.step_count}")
+                _update_lbl()
             except Exception:  # noqa: BLE001
                 timer.stop()
         timer.timeout.connect(tick)
@@ -739,7 +777,19 @@ class AITestingScreen(QWidget):
 
         expected = [e.strip() for e in self.expected_input.text().split("|") if e.strip()]
         rec = recorder.stop(expected_results=expected, test_case_id=self._active_test_case_id)
+        if cancelled["flag"]:
+            return
+        if manual_assertions:
+            rec.assertions.extend(manual_assertions)
         if self.db is not None:
+            from ui.screens.test_management import ViewStepsDialog
+
+            rec_svc = RecordingService(self.db)
+            review = ViewStepsDialog(rec, rec_svc, self)
+            review.setWindowTitle("Review Recorded Steps & Assertions Before Saving")
+            if not review.exec():
+                return
+            rec = review.rec
             tc_id = self._active_test_case_id
             if tc_id is None:
                 tc = TestCaseService(self.db).create(
@@ -750,7 +800,7 @@ class AITestingScreen(QWidget):
                 )
                 tc_id = tc.id
                 self._active_test_case_id = tc_id
-            saved = RecordingService(self.db).save(tc_id, rec, make_active=True)
+            saved = rec_svc.save(tc_id, rec, make_active=True)
             self._active_recording = saved
             self._refresh_rec_badge()
         if recorder.blocked_navigations:
