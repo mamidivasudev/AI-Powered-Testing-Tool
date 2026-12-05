@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QFileDialog,
+    QFormLayout,
     QFrame,
     QHBoxLayout,
     QHeaderView,
@@ -24,8 +25,10 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMessageBox,
     QPushButton,
+    QSpinBox,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -34,7 +37,7 @@ from PySide6.QtWidgets import (
 from config.settings import AppSettings, REPORTS_DIR
 from core.agent.orchestrator import AgentOrchestrator
 from core.credentials.manager import CredentialManager
-from core.models import ExecutionReport, Recording
+from core.models import AssertionSpec, AssertionType, ExecutionReport, Recording
 from core.recording.exporters import export_playwright_python, export_recording_json
 from database.repositories.db import DatabaseManager
 from reporting.exporters.exporter import ReportExporter
@@ -52,29 +55,163 @@ from ui.components.widgets import (
 from ui.themes.icons import svg_icon, svg_pixmap
 
 
+class AssertionEditDialog(QDialog):
+    """Add or edit a deterministic AssertionSpec bound to a step or final outcome."""
+
+    def __init__(
+        self,
+        steps: list[Any],
+        spec: AssertionSpec | None = None,
+        default_id: str = "A1",
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Edit Assertion" if spec else "Add Assertion")
+        self.setMinimumWidth(460)
+        self._base = spec
+
+        lay = QVBoxLayout(self)
+        form = QFormLayout()
+        form.setSpacing(8)
+
+        self.id_in = QLineEdit(spec.assertion_id if spec else default_id)
+        self.type_combo = QComboBox()
+        for at in AssertionType:
+            self.type_combo.addItem(at.value, at)
+        if spec:
+            idx = self.type_combo.findData(spec.assertion_type)
+            if idx >= 0:
+                self.type_combo.setCurrentIndex(idx)
+
+        self.target_in = QLineEdit(spec.target_locator or "" if spec else "")
+        self.target_in.setPlaceholderText("Optional CSS/Playwright locator (blank = page body)")
+        self.expected_in = QLineEdit(spec.expected_value if spec else "")
+        self.expected_in.setPlaceholderText("Expected text, URL, regex, or input value")
+
+        self.attach_combo = QComboBox()
+        self.attach_combo.addItem("Final (After All Steps)", None)
+        for s in steps:
+            self.attach_combo.addItem(f"After Step {s.index}: {s.action}", s.step_id)
+        if spec and spec.step_id:
+            sidx = self.attach_combo.findData(spec.step_id)
+            if sidx >= 0:
+                self.attach_combo.setCurrentIndex(sidx)
+
+        self.hard_chk = QCheckBox("Hard Assertion (stop immediately on failure)")
+        self.hard_chk.setChecked(spec.hard if spec else True)
+        self.enabled_chk = QCheckBox("Enabled")
+        self.enabled_chk.setChecked(spec.enabled if spec else True)
+        self.case_chk = QCheckBox("Case Sensitive")
+        self.case_chk.setChecked(spec.case_sensitive if spec else True)
+
+        self.wait_spin = QSpinBox()
+        self.wait_spin.setRange(0, 10000)
+        self.wait_spin.setSingleStep(100)
+        self.wait_spin.setValue(spec.observation_wait_ms if spec else 400)
+
+        form.addRow("Assertion ID", self.id_in)
+        form.addRow("Type", self.type_combo)
+        form.addRow("Expected Value", self.expected_in)
+        form.addRow("Target Locator", self.target_in)
+        form.addRow("When to Verify", self.attach_combo)
+        form.addRow("Absence Wait (ms)", self.wait_spin)
+        form.addRow("", self.hard_chk)
+        form.addRow("", self.enabled_chk)
+        form.addRow("", self.case_chk)
+        lay.addLayout(form)
+
+        row = QHBoxLayout()
+        ok_b = QPushButton("Save Assertion")
+        ok_b.setObjectName("PrimaryButton")
+        ok_b.clicked.connect(self.accept)
+        cancel_b = QPushButton("Cancel")
+        cancel_b.setObjectName("SecondaryButton")
+        cancel_b.clicked.connect(self.reject)
+        row.addStretch()
+        row.addWidget(cancel_b)
+        row.addWidget(ok_b)
+        lay.addLayout(row)
+
+    def to_spec(self) -> AssertionSpec:
+        return AssertionSpec(
+            assertion_id=self.id_in.text().strip() or "A1",
+            assertion_type=self.type_combo.currentData(),
+            target_locator=self.target_in.text().strip() or None,
+            expected_value=self.expected_in.text(),
+            case_sensitive=self.case_chk.isChecked(),
+            enabled=self.enabled_chk.isChecked(),
+            hard=self.hard_chk.isChecked(),
+            step_id=self.attach_combo.currentData(),
+            observation_wait_ms=self.wait_spin.value(),
+        )
+
+
 class ViewStepsDialog(QDialog):
-    """View, edit/reorder/delete steps, and export a Recording as Playwright .py or JSON."""
+    """View, edit/reorder/delete steps & assertions, and export a Recording as Playwright .py or JSON."""
 
     def __init__(self, rec: Recording, rec_svc: RecordingService, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.rec = rec.model_copy(deep=True)
         self.rec_svc = rec_svc
-        self.setWindowTitle(f"Recording v{rec.version} Steps ({rec.source})")
-        self.resize(780, 460)
+        self.setWindowTitle(f"Recording v{rec.version} Editor ({rec.source})")
+        self.resize(860, 520)
 
         lay = QVBoxLayout(self)
+        self.tabs = QTabWidget()
+
+        # Tab 1: Steps
+        steps_tab = QWidget()
+        s_lay = QVBoxLayout(steps_tab)
         self.table = QTableWidget(0, 5)
         self.table.setHorizontalHeaderLabels(["#", "Action", "Target Label", "Value (Placeholders)", "Wait"])
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        lay.addWidget(self.table)
+        s_lay.addWidget(self.table)
 
-        btn_row = QHBoxLayout()
+        step_btns = QHBoxLayout()
         for label, cb in [
             ("Move Up", self._move_up),
             ("Move Down", self._move_down),
             ("Edit Value", self._edit_value),
             ("Delete Step", self._delete_step),
+        ]:
+            b = QPushButton(label)
+            b.setObjectName("SecondaryButton")
+            b.clicked.connect(cb)
+            step_btns.addWidget(b)
+        s_lay.addLayout(step_btns)
+        self.tabs.addTab(steps_tab, "Steps")
+
+        # Tab 2: Assertions
+        assert_tab = QWidget()
+        a_lay = QVBoxLayout(assert_tab)
+        self.assert_table = QTableWidget(0, 7)
+        self.assert_table.setHorizontalHeaderLabels(
+            ["ID", "Enabled", "Type", "Expected Value", "Target Locator", "Timing", "Mode"]
+        )
+        self.assert_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self.assert_table.verticalHeader().setVisible(False)
+        a_lay.addWidget(self.assert_table)
+
+        assert_btns = QHBoxLayout()
+        for label, cb in [
+            ("Add Assertion", self._add_assertion),
+            ("Edit Assertion", self._edit_assertion),
+            ("Duplicate", self._dup_assertion),
+            ("Toggle Enable", self._toggle_assertion),
+            ("Delete", self._delete_assertion),
+        ]:
+            b = QPushButton(label)
+            b.setObjectName("OutlinePurpleButton" if label == "Add Assertion" else "SecondaryButton")
+            b.clicked.connect(cb)
+            assert_btns.addWidget(b)
+        a_lay.addLayout(assert_btns)
+        self.tabs.addTab(assert_tab, "Assertions")
+
+        lay.addWidget(self.tabs)
+
+        btn_row = QHBoxLayout()
+        for label, cb in [
             ("Export Playwright .py", self._export_py),
             ("Export JSON", self._export_json),
         ]:
@@ -82,12 +219,14 @@ class ViewStepsDialog(QDialog):
             b.setObjectName("SecondaryButton")
             b.clicked.connect(cb)
             btn_row.addWidget(b)
+        btn_row.addStretch()
         save_b = QPushButton("Save Changes")
         save_b.setObjectName("PrimaryButton")
         save_b.clicked.connect(self._save)
         btn_row.addWidget(save_b)
         lay.addLayout(btn_row)
         self._populate()
+        self._populate_assertions()
 
     def _populate(self) -> None:
         self.table.setRowCount(0)
@@ -107,11 +246,62 @@ class ViewStepsDialog(QDialog):
             self.table.setItem(r, 3, QTableWidgetItem(s.value))
             self.table.setItem(r, 4, QTableWidgetItem(s.wait_after))
 
+    def _populate_assertions(self) -> None:
+        step_map = {s.step_id: f"After Step {s.index}" for s in self.rec.steps}
+        self.assert_table.setRowCount(0)
+        for sp in self.rec.assertions:
+            r = self.assert_table.rowCount()
+            self.assert_table.insertRow(r)
+            timing = step_map.get(sp.step_id or "", f"After Step {sp.step_index}" if sp.step_index else "Final")
+            self.assert_table.setItem(r, 0, QTableWidgetItem(sp.assertion_id))
+            self.assert_table.setItem(r, 1, QTableWidgetItem("Yes" if sp.enabled else "No"))
+            self.assert_table.setItem(r, 2, QTableWidgetItem(sp.assertion_type.value))
+            self.assert_table.setItem(r, 3, QTableWidgetItem(sp.expected_value))
+            self.assert_table.setItem(r, 4, QTableWidgetItem(sp.target_locator or "(body)"))
+            self.assert_table.setItem(r, 5, QTableWidgetItem(timing))
+            self.assert_table.setItem(r, 6, QTableWidgetItem("Hard" if sp.hard else "Soft"))
+
+    def _add_assertion(self) -> None:
+        dlg = AssertionEditDialog(self.rec.steps, default_id=f"A{len(self.rec.assertions) + 1}", parent=self)
+        if dlg.exec():
+            self.rec.assertions.append(dlg.to_spec())
+            self._populate_assertions()
+
+    def _edit_assertion(self) -> None:
+        r = self.assert_table.currentRow()
+        if not (0 <= r < len(self.rec.assertions)):
+            return
+        dlg = AssertionEditDialog(self.rec.steps, spec=self.rec.assertions[r], parent=self)
+        if dlg.exec():
+            self.rec.assertions[r] = dlg.to_spec()
+            self._populate_assertions()
+
+    def _dup_assertion(self) -> None:
+        r = self.assert_table.currentRow()
+        if 0 <= r < len(self.rec.assertions):
+            cp = self.rec.assertions[r].model_copy(deep=True)
+            cp.assertion_id = f"A{len(self.rec.assertions) + 1}"
+            self.rec.assertions.append(cp)
+            self._populate_assertions()
+
+    def _toggle_assertion(self) -> None:
+        r = self.assert_table.currentRow()
+        if 0 <= r < len(self.rec.assertions):
+            self.rec.assertions[r].enabled = not self.rec.assertions[r].enabled
+            self._populate_assertions()
+
+    def _delete_assertion(self) -> None:
+        r = self.assert_table.currentRow()
+        if 0 <= r < len(self.rec.assertions):
+            self.rec.assertions.pop(r)
+            self._populate_assertions()
+
     def _move_up(self) -> None:
         r = self.table.currentRow()
         if r > 0:
             self.rec.steps[r - 1], self.rec.steps[r] = self.rec.steps[r], self.rec.steps[r - 1]
             self._populate()
+            self._populate_assertions()
             self.table.setCurrentCell(r - 1, 0)
 
     def _move_down(self) -> None:
@@ -119,6 +309,7 @@ class ViewStepsDialog(QDialog):
         if 0 <= r < len(self.rec.steps) - 1:
             self.rec.steps[r + 1], self.rec.steps[r] = self.rec.steps[r], self.rec.steps[r + 1]
             self._populate()
+            self._populate_assertions()
             self.table.setCurrentCell(r + 1, 0)
 
     def _edit_value(self) -> None:
@@ -136,6 +327,7 @@ class ViewStepsDialog(QDialog):
         if 0 <= r < len(self.rec.steps):
             self.rec.steps.pop(r)
             self._populate()
+            self._populate_assertions()
 
     def _save(self) -> None:
         if self.rec.id is not None:

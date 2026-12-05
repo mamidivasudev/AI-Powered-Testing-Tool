@@ -67,10 +67,8 @@ def run_test_case(
 
     if use_replay and active_rec is not None:
         replay_engine = ReplayEngine(settings=cfg, log_callback=log_callback)
-        fallback = orch if (mode != "replay" and cfg.execution.allow_ai_fallback) else None
-        # Also allow AI fallback in explicit replay mode when settings.execution.allow_ai_fallback is True
-        if fallback is None and cfg.execution.allow_ai_fallback:
-            fallback = orch
+        # Strict Replay Only: never invoke LLM / AI fallback when mode == "replay".
+        fallback = orch if (mode == "auto" and cfg.execution.allow_ai_fallback) else None
         rep = replay_engine.run(
             recording=active_rec,
             url=target_url,

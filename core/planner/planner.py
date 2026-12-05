@@ -9,9 +9,13 @@ from core.models import AssertionSpec, AssertionType, Goal, TestPlan
 
 
 def _spec_from_expected(assertion_id: str, expected: str) -> AssertionSpec:
-    """Expected-result syntax: plain text -> body text contains; `url:` / `title:` / `text:` prefixes
-    select stricter, more specific assertions (e.g. `url:/dashboard`)."""
+    """Expected-result syntax: plain text -> body text contains; prefixes select specific assertions:
+    `url:`, `url_equals:`, `title:`, `text:`, `not_contains:`, `absent_text:`, `!:`, `not_equals:`, `regex:`."""
     low = expected.lower()
+    if low.startswith("url_equals:"):
+        return AssertionSpec(
+            assertion_id=assertion_id, assertion_type=AssertionType.URL_EQUALS, expected_value=expected[11:].strip()
+        )
     if low.startswith("url:"):
         return AssertionSpec(
             assertion_id=assertion_id, assertion_type=AssertionType.URL_MATCH, expected_value=expected[4:].strip()
@@ -19,6 +23,34 @@ def _spec_from_expected(assertion_id: str, expected: str) -> AssertionSpec:
     if low.startswith("title:"):
         return AssertionSpec(
             assertion_id=assertion_id, assertion_type=AssertionType.TITLE_MATCH, expected_value=expected[6:].strip()
+        )
+    if low.startswith("not_contains:"):
+        return AssertionSpec(
+            assertion_id=assertion_id,
+            assertion_type=AssertionType.TEXT_NOT_CONTAINS,
+            expected_value=expected[13:].strip(),
+        )
+    if low.startswith("absent_text:"):
+        return AssertionSpec(
+            assertion_id=assertion_id,
+            assertion_type=AssertionType.TEXT_NOT_CONTAINS,
+            expected_value=expected[12:].strip(),
+        )
+    if low.startswith("!:"):
+        return AssertionSpec(
+            assertion_id=assertion_id,
+            assertion_type=AssertionType.TEXT_NOT_CONTAINS,
+            expected_value=expected[2:].strip(),
+        )
+    if low.startswith("not_equals:"):
+        return AssertionSpec(
+            assertion_id=assertion_id,
+            assertion_type=AssertionType.TEXT_NOT_EQUALS,
+            expected_value=expected[11:].strip(),
+        )
+    if low.startswith("regex:"):
+        return AssertionSpec(
+            assertion_id=assertion_id, assertion_type=AssertionType.TEXT_REGEX, expected_value=expected[6:].strip()
         )
     if low.startswith("text:"):
         expected = expected[5:].strip()

@@ -8,12 +8,12 @@ from config.settings import AppSettings
 from core.browser.engine import BrowserEngine
 from core.models import (
     AssertionSpec,
-    AssertionType,
     Goal,
     ObservedElement,
     Recording,
 )
 from core.observation.dom_observer import _build_candidate_locators
+from core.planner.planner import _spec_from_expected
 from core.recording.builder import RecordingBuilder
 from core.safety.policy import SafetyPolicyEngine
 
@@ -238,11 +238,7 @@ class ManualRecorder:
                     goal_id=f"G{i}",
                     description=f"Verify {exp}",
                     expected_result=exp,
-                    assertion=AssertionSpec(
-                        assertion_id=f"A{i}",
-                        assertion_type=AssertionType.TEXT_CONTAINS,
-                        expected_value=exp,
-                    ),
+                    assertion=_spec_from_expected(f"A{i}", exp),
                 )
                 for i, exp in enumerate(expected_results or [], start=1)
                 if exp.strip()

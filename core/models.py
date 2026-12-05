@@ -5,12 +5,14 @@ from __future__ import annotations
 from datetime import datetime
 from enum import Enum
 from typing import Any, Literal
+from uuid import uuid4
 from pydantic import BaseModel, Field
 
 
 class ExecutionStatus(str, Enum):
     """Standardized execution statuses (Section 33)."""
 
+    NOT_RUN = "NOT RUN"
     PENDING = "PENDING"
     RUNNING = "RUNNING"
     PAUSED = "PAUSED"
@@ -41,12 +43,17 @@ class AssertionType(str, Enum):
 
     TEXT_EXACT = "text_exact"
     TEXT_CONTAINS = "text_contains"
+    TEXT_NOT_CONTAINS = "text_not_contains"
+    TEXT_NOT_EQUALS = "text_not_equals"
+    TEXT_REGEX = "text_regex"
     ELEMENT_VISIBLE = "element_visible"
+    ELEMENT_HIDDEN = "element_hidden"
     ELEMENT_EXISTS = "element_exists"
     ELEMENT_ABSENT = "element_absent"
     ELEMENT_ENABLED = "element_enabled"
     ELEMENT_DISABLED = "element_disabled"
     URL_MATCH = "url_match"
+    URL_EQUALS = "url_equals"
     TITLE_MATCH = "title_match"
     INPUT_VALUE = "input_value"
 
@@ -92,6 +99,12 @@ class AssertionSpec(BaseModel):
     expected_value: str = ""
     case_sensitive: bool = True
     normalize_whitespace: bool = True
+    enabled: bool = True
+    hard: bool = True
+    step_id: str | None = None
+    step_index: int | None = None
+    timeout_ms: int = 3000
+    observation_wait_ms: int = 400
 
 
 class AssertionOutcome(BaseModel):
@@ -102,6 +115,8 @@ class AssertionOutcome(BaseModel):
     expected_value: str
     actual_value: str = ""
     evidence: str = ""
+    hard: bool = True
+    step_id: str | None = None
 
 
 class Goal(BaseModel):
@@ -185,6 +200,7 @@ class RecordedLocator(BaseModel):
 class RecordedStep(BaseModel):
     """Single recorded browser step with element fingerprint and secret-safe value."""
 
+    step_id: str = Field(default_factory=lambda: uuid4().hex[:8])
     index: int
     action: Literal[
         "navigate",

@@ -510,7 +510,8 @@ class AITestingScreen(QWidget):
                         summary="No active recording loaded for Replay only mode.",
                     )
                 elif use_replay and active_rec is not None:
-                    fallback = orch if run_settings.execution.allow_ai_fallback else None
+                    # Strict Replay Only: never invoke AI fallback when selected_mode == "replay".
+                    fallback = orch if (selected_mode == "auto" and run_settings.execution.allow_ai_fallback) else None
                     rep = ReplayEngine(
                         settings=run_settings,
                         log_callback=lambda m: self._signals.log.emit(m),
@@ -526,6 +527,7 @@ class AITestingScreen(QWidget):
                         intervention_callback=intervention_cb,
                         event_callback=lambda ev: self._signals.event.emit(ev),
                         fallback_orchestrator=fallback,
+                        prefer_expected_results=True,
                     )
                     if self.db is not None and active_rec.id is not None:
                         rec_svc = RecordingService(self.db)

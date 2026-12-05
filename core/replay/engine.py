@@ -43,9 +43,70 @@ from core.models import (
 )
 from core.observation.challenge_detector import ChallengeDetector
 from core.observation.dom_observer import DOMObserver
+from core.planner.planner import _spec_from_expected
 from core.safety.policy import SafetyPolicyEngine
 from services.datasets.service import DatasetService
 from services.recordings.service import validate_recording_secret_free
+
+
+_NEGATIVE_TYPES = frozenset(
+    {
+        AssertionType.TEXT_NOT_CONTAINS,
+        AssertionType.TEXT_NOT_EQUALS,
+        AssertionType.ELEMENT_ABSENT,
+        AssertionType.ELEMENT_HIDDEN,
+    }
+)
+
+
+def resolve_replay_assertions(
+    recording: Recording,
+    expected_results: list[str] | None = None,
+    dataset_row: dict[str, Any] | None = None,
+    prefer_expected_results: bool = True,
+) -> tuple[list[AssertionSpec], list[str]]:
+    """Resolve authoritative assertions for replay, preventing silent overrides."""
+    notes: list[str] = []
+    step_specs: list[AssertionSpec] = []
+    rec_final_specs: list[AssertionSpec] = []
+
+    for sp in recording.assertions:
+        if not sp.enabled:
+            continue
+        sp_copy = sp.model_copy(deep=True)
+        if dataset_row:
+            sp_copy.expected_value = DatasetService.render_template(sp_copy.expected_value, dataset_row)
+        if sp_copy.step_id is not None or sp_copy.step_index is not None:
+            step_specs.append(sp_copy)
+        else:
+            rec_final_specs.append(sp_copy)
+
+    exp_specs: list[AssertionSpec] = []
+    for i, exp in enumerate(expected_results or [], start=1):
+        cleaned = exp.strip()
+        if not cleaned:
+            continue
+        if dataset_row:
+            cleaned = DatasetService.render_template(cleaned, dataset_row)
+        exp_specs.append(_spec_from_expected(f"A{i}", cleaned))
+
+    if exp_specs:
+        if not rec_final_specs:
+            final_specs = exp_specs
+        elif prefer_expected_results:
+            rec_sig = [(s.assertion_type, s.expected_value) for s in rec_final_specs]
+            exp_sig = [(s.assertion_type, s.expected_value) for s in exp_specs]
+            if rec_sig != exp_sig:
+                notes.append("Updated expected_results applied over stored recording assertions.")
+                final_specs = exp_specs
+            else:
+                final_specs = rec_final_specs
+        else:
+            final_specs = rec_final_specs
+    else:
+        final_specs = rec_final_specs
+
+    return step_specs + final_specs, notes
 
 
 _PLACEHOLDER_RE = re.compile(r"\{\{([A-Za-z0-9_]+)\}\}")
@@ -251,6 +312,7 @@ class ReplayEngine:
         intervention_callback: Callable[[InterventionRequest], InterventionOutcome] | None = None,
         event_callback: Callable[[dict[str, Any]], None] | None = None,
         fallback_orchestrator: Any = None,
+        prefer_expected_results: bool = True,
     ) -> ExecutionReport:
         run_id = uuid4().hex[:12]
         started_at = datetime.now().isoformat(timespec="seconds")
@@ -286,23 +348,14 @@ class ReplayEngine:
         healed_steps: list[int] = []
         goals: list[Goal] = []
 
-        # Build goals from recording assertions (rendering dataset_row placeholders) or explicit expected_results
-        specs: list[AssertionSpec] = []
-        for sp in recording.assertions:
-            sp_copy = sp.model_copy(deep=True)
-            if dataset_row:
-                sp_copy.expected_value = DatasetService.render_template(sp_copy.expected_value, dataset_row)
-            specs.append(sp_copy)
-        if not specs and expected_results:
-            specs = [
-                AssertionSpec(
-                    assertion_id=f"A{i}",
-                    assertion_type=AssertionType.TEXT_CONTAINS,
-                    expected_value=exp.strip(),
-                )
-                for i, exp in enumerate(expected_results, start=1)
-                if exp.strip()
-            ]
+        # Resolve authoritative assertions (step-bound + final) without silently ignoring updates
+        specs, resolution_notes = resolve_replay_assertions(
+            recording=recording,
+            expected_results=expected_results,
+            dataset_row=dataset_row,
+            prefer_expected_results=prefer_expected_results,
+        )
+        replay_notes.extend(resolution_notes)
         for idx, sp in enumerate(specs, start=1):
             goals.append(
                 Goal(
@@ -312,6 +365,9 @@ class ReplayEngine:
                     assertion=sp,
                 )
             )
+        step_goals = [g for g in goals if g.assertion and (g.assertion.step_id is not None or g.assertion.step_index is not None)]
+        final_goals = [g for g in goals if g.assertion and g.assertion.step_id is None and g.assertion.step_index is None]
+        any_assertion_failed = False
 
         browser: BrowserEngine | None = None
         final_status: dict[str, Any] = {"status": None, "trace": ""}
@@ -391,9 +447,10 @@ class ReplayEngine:
             initial_obs = self.observer.observe(browser.active_target, browser.console_errors, browser.failed_requests)
             initial_fp = initial_obs.fingerprint
             baseline_ids: set[str] = set()
-            for g in goals:
-                if g.assertion and self.assertions.evaluate(g.assertion, browser, initial_obs).passed:
-                    baseline_ids.add(g.goal_id)
+            for g in final_goals:
+                if g.assertion and g.assertion.assertion_type not in _NEGATIVE_TYPES:
+                    if self.assertions.evaluate(g.assertion, browser, initial_obs).passed:
+                        baseline_ids.add(g.goal_id)
 
             action_performed = False
             needs_update = False
@@ -648,7 +705,7 @@ class ReplayEngine:
                         "step_number": rec.step_number,
                         "label": rec.result_summary,
                         "actions": len(steps_log),
-                        "passed_goals": 0,
+                        "passed_goals": sum(1 for g in goals if g.status == GoalStatus.COMPLETED),
                         "total_goals": len(goals),
                         "duration": round(loop_detector.elapsed_seconds(), 1),
                         "screenshot": live_shot,
@@ -656,7 +713,43 @@ class ReplayEngine:
                     }
                 )
 
-            # Evaluate deterministic assertions after replay completes
+                # Step-level deterministic assertions bound to this step
+                bound_goals = [
+                    g
+                    for g in step_goals
+                    if g.assertion
+                    and (
+                        (g.assertion.step_id is not None and g.assertion.step_id == step.step_id)
+                        or (g.assertion.step_id is None and g.assertion.step_index == step.index)
+                    )
+                ]
+                if bound_goals:
+                    step_obs = self.observer.observe(
+                        browser.active_target, browser.console_errors, browser.failed_requests
+                    )
+                    for g in bound_goals:
+                        assert g.assertion is not None
+                        outcome = self.assertions.evaluate(g.assertion, browser, step_obs)
+                        assertion_outcomes.append(outcome)
+                        if outcome.passed:
+                            g.status = GoalStatus.COMPLETED
+                            g.actual_result = outcome.actual_value
+                            g.assertion_status = "Passed"
+                        else:
+                            g.status = GoalStatus.FAILED
+                            g.actual_result = outcome.actual_value
+                            g.assertion_status = "Failed"
+                            any_assertion_failed = True
+                            if g.assertion.hard:
+                                shot = browser.screenshot(SCREENSHOTS_DIR / f"{run_id}_fail.png")
+                                if shot:
+                                    screenshots.append(shot)
+                                return build_report(
+                                    ExecutionStatus.FAIL,
+                                    f"Hard assertion {g.assertion.assertion_id} failed after step {step.index}: {outcome.evidence}",
+                                )
+
+            # Evaluate deterministic final assertions after replay completes
             post_obs = self.observer.observe(browser.active_target, browser.console_errors, browser.failed_requests)
             if not goals:
                 return build_report(
@@ -664,13 +757,14 @@ class ReplayEngine:
                     "Replay completed steps, but no assertions were defined to verify PASS.",
                 )
 
-            all_passed = True
-            for g in goals:
+            all_passed = not any_assertion_failed
+            for g in final_goals:
                 if g.assertion is None:
                     continue
                 if g.goal_id in baseline_ids and post_obs.fingerprint == initial_fp:
                     all_passed = False
                     g.status = GoalStatus.FAILED
+                    g.assertion_status = "Failed"
                     continue
                 outcome = self.assertions.evaluate(g.assertion, browser, post_obs)
                 assertion_outcomes.append(outcome)

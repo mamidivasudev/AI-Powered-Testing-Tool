@@ -312,6 +312,25 @@ QLabel#StatusPill[status="VERSION"] {
     border: 1px solid #7c3aed;
 }
 
+QTabWidget::pane {
+    border: 1px solid #232a4f;
+    border-radius: 8px;
+    background-color: #11152c;
+}
+QTabBar::tab {
+    background-color: #151a36;
+    color: #94a3b8;
+    padding: 7px 16px;
+    border-top-left-radius: 8px;
+    border-top-right-radius: 8px;
+    margin-right: 4px;
+    font-weight: 600;
+}
+QTabBar::tab:selected {
+    background-color: #5b21b6;
+    color: #ffffff;
+}
+
 /* Scrollbars */
 QScrollBar:vertical {
     background: #0b0e1f;
