@@ -807,7 +807,6 @@ class AITestingScreen(QWidget):
                 rec_signals.error.emit(str(exc))
 
         rec_thread = threading.Thread(target=rec_worker, daemon=True)
-        rec_thread.start()
 
         dlg = QDialog(self)
         dlg.setWindowTitle("Manual Recorder Toolbar")
@@ -887,6 +886,7 @@ class AITestingScreen(QWidget):
         if screen is not None:
             geo = screen.availableGeometry()
             dlg.move(geo.right() - dlg.width() - 24, geo.top() + 24)
+        rec_thread.start()
         dlg.exec()
         done_evt.set()
         rec_thread.join(timeout=10)
