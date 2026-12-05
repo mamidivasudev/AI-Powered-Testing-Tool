@@ -109,8 +109,27 @@ class TestSuiteRow(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(150), unique=True, index=True)
     description: Mapped[str] = mapped_column(Text, default="")
+    suite_type: Mapped[str] = mapped_column(String(40), default="Regression")
+    tags: Mapped[str] = mapped_column(String(255), default="")
+    priority: Mapped[str] = mapped_column(String(30), default="Medium")
     stop_on_failure: Mapped[bool] = mapped_column(Boolean, default=False)
+    parallel: Mapped[bool] = mapped_column(Boolean, default=False)
+    archived: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class ReusableComponentRow(Base):
+    __tablename__ = "reusable_components"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(150), unique=True, index=True)
+    description: Mapped[str] = mapped_column(Text, default="")
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    parameters_json: Mapped[str] = mapped_column(Text, default="[]")
+    steps_json: Mapped[str] = mapped_column(Text, default="[]")
+    assertions_json: Mapped[str] = mapped_column(Text, default="[]")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class SuiteTestCaseRow(Base):

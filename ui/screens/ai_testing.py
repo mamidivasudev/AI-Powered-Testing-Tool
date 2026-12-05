@@ -40,6 +40,7 @@ from core.recording.manual_recorder import ManualRecorder
 from core.replay.engine import ReplayEngine
 from database.repositories.db import DatabaseManager
 from demo_application.server import HMSDemoServer
+from services.datasets.service import DatasetService
 from services.projects.store import ProjectProfile, ProjectStore
 from services.recordings.service import RecordingService
 from services.test_cases.service import TestCaseService
@@ -203,8 +204,12 @@ class AITestingScreen(QWidget):
                 pass
         self.session_input = QLineEdit()
         self.session_input.setPlaceholderText("Optional session name (reuse login cookies between runs)")
+        self.dataset_combo = QComboBox()
+        self.dataset_combo.addItem("(no dataset)", None)
         cred_row.addWidget(QLabel("Saved credential:"))
         cred_row.addWidget(make_icon_input(self.cred_combo, "key"), stretch=1)
+        cred_row.addWidget(QLabel("Dataset:"))
+        cred_row.addWidget(make_icon_input(self.dataset_combo, "test_data"), stretch=1)
         cred_row.addWidget(QLabel("Session:"))
         cred_row.addWidget(make_icon_input(self.session_input, "tag"), stretch=1)
         cfg_lay.addLayout(cred_row)
@@ -316,6 +321,24 @@ class AITestingScreen(QWidget):
             pass
         idx = self.cred_combo.findData(current)
         self.cred_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self.reload_datasets()
+
+    def reload_datasets(self) -> None:
+        if self.db is None:
+            return
+        cur_id = self.dataset_combo.currentData().id if self.dataset_combo.currentData() is not None else None
+        self.dataset_combo.clear()
+        self.dataset_combo.addItem("(no dataset)", None)
+        try:
+            for ds in DatasetService(self.db).list_datasets():
+                self.dataset_combo.addItem(f"{ds.name} [{ds.source_type}]", ds)
+        except Exception:  # noqa: BLE001
+            pass
+        if cur_id is not None:
+            for i in range(1, self.dataset_combo.count()):
+                if self.dataset_combo.itemData(i).id == cur_id:
+                    self.dataset_combo.setCurrentIndex(i)
+                    break
 
     def reload_projects(self) -> None:
         self._projects = self.project_store.load()
@@ -464,6 +487,14 @@ class AITestingScreen(QWidget):
         active_rec = self._active_recording
         if active_rec is None and active_tc_id is not None and self.db is not None:
             active_rec = RecordingService(self.db).get_active(active_tc_id)
+        ds_obj = self.dataset_combo.currentData()
+        ds_rows: list[dict[str, Any] | None] = (
+            list(DatasetService(self.db).get_rows(ds_obj, enabled_only=True))
+            if (ds_obj is not None and self.db is not None)
+            else [None]
+        )
+        if not ds_rows:
+            ds_rows = [None]
         timeout_sec = 120
 
         def _wait_for(lock: threading.Event, timeout: float | None) -> bool:
@@ -499,77 +530,99 @@ class AITestingScreen(QWidget):
                     log_callback=lambda m: self._signals.log.emit(m),
                 )
                 use_replay = (selected_mode == "replay") or (selected_mode == "auto" and active_rec is not None)
-                if selected_mode == "replay" and active_rec is None:
-                    rep = ExecutionReport(
-                        run_id="norec",
-                        objective=objective,
-                        url=url,
-                        status=ExecutionStatus.INCOMPLETE,
-                        mode="replay",
-                        started_at=datetime.now().isoformat(timespec="seconds"),
-                        summary="No active recording loaded for Replay only mode.",
-                    )
-                elif use_replay and active_rec is not None:
-                    # Strict Replay Only: never invoke AI fallback when selected_mode == "replay".
-                    fallback = orch if (selected_mode == "auto" and run_settings.execution.allow_ai_fallback) else None
-                    rep = ReplayEngine(
-                        settings=run_settings,
-                        log_callback=lambda m: self._signals.log.emit(m),
-                    ).run(
-                        recording=active_rec,
-                        url=url,
-                        secrets=secrets,
-                        expected_results=expected,
-                        objective=objective,
-                        stop_event=self._stop_event,
-                        pause_event=self._pause_event,
-                        approval_callback=approval_cb,
-                        intervention_callback=intervention_cb,
-                        event_callback=lambda ev: self._signals.event.emit(ev),
-                        fallback_orchestrator=fallback,
-                        prefer_expected_results=True,
-                    )
-                    if self.db is not None and active_rec.id is not None:
-                        rec_svc = RecordingService(self.db)
-                        rec_svc.record_result(
-                            active_rec.id,
-                            passed=(rep.status == ExecutionStatus.PASS),
-                            status=rep.status.value,
-                            needs_update=True if rep.healed_steps else None,
+                rep = None
+                for row_idx, ds_row in enumerate(ds_rows, start=1):
+                    if self._stop_event.is_set():
+                        break
+                    row_expected = (
+                        DatasetService.extract_row_expected(ds_row) if ds_row is not None else []
+                    ) or expected
+                    row_url = DatasetService.render_template(url, ds_row) if ds_row is not None else url
+                    row_obj = DatasetService.render_template(objective, ds_row) if ds_row is not None else objective
+                    if ds_row is not None:
+                        self._signals.log.emit(
+                            f"--- Dataset row {row_idx}/{len(ds_rows)}: {DatasetService.mask_sensitive_row(ds_row)} ---"
                         )
-                        if rep.mode == "hybrid" and rep.status == ExecutionStatus.PASS and rep.recording is not None and save_rec and active_tc_id is not None:
-                            saved = rec_svc.save(active_tc_id, rep.recording, make_active=True)
-                            self._active_recording = saved
-                else:
-                    rep = orch.run(
-                        url=url,
-                        objective=objective,
-                        expected_results=expected,
-                        secrets=secrets,
-                        stop_event=self._stop_event,
-                        pause_event=self._pause_event,
-                        approval_callback=approval_cb,
-                        intervention_callback=intervention_cb,
-                        session_name=session_name,
-                        event_callback=lambda ev: self._signals.event.emit(ev),
-                        test_case_id=active_tc_id,
-                    )
-                    if rep.status == ExecutionStatus.PASS and rep.recording is not None and save_rec and self.db is not None:
-                        tc_id = active_tc_id
-                        if tc_id is None:
-                            tc = TestCaseService(self.db).create(
-                                name=objective[:60] or "Recorded Run",
-                                instruction=objective,
-                                expected_results="|".join(expected),
-                                url=url,
-                                project_name=project_name,
+                    if selected_mode == "replay" and active_rec is None:
+                        rep = ExecutionReport(
+                            run_id="norec",
+                            objective=row_obj,
+                            url=row_url,
+                            status=ExecutionStatus.INCOMPLETE,
+                            mode="replay",
+                            started_at=datetime.now().isoformat(timespec="seconds"),
+                            summary="No active recording loaded for Replay only mode.",
+                        )
+                    elif use_replay and active_rec is not None:
+                        # Strict Replay Only: never invoke AI fallback when selected_mode == "replay".
+                        fallback = orch if (selected_mode == "auto" and run_settings.execution.allow_ai_fallback) else None
+                        rep = ReplayEngine(
+                            settings=run_settings,
+                            log_callback=lambda m: self._signals.log.emit(m),
+                        ).run(
+                            recording=active_rec,
+                            url=row_url,
+                            secrets=secrets,
+                            dataset_row=ds_row,
+                            expected_results=row_expected,
+                            objective=row_obj,
+                            stop_event=self._stop_event,
+                            pause_event=self._pause_event,
+                            approval_callback=approval_cb,
+                            intervention_callback=intervention_cb,
+                            event_callback=lambda ev: self._signals.event.emit(ev),
+                            fallback_orchestrator=fallback,
+                            prefer_expected_results=True,
+                        )
+                        if self.db is not None and active_rec.id is not None:
+                            rec_svc = RecordingService(self.db)
+                            rec_svc.record_result(
+                                active_rec.id,
+                                passed=(rep.status == ExecutionStatus.PASS),
+                                status=rep.status.value,
+                                needs_update=True if rep.healed_steps else None,
                             )
-                            tc_id = tc.id
-                            self._active_test_case_id = tc_id
-                        saved = RecordingService(self.db).save(tc_id, rep.recording, make_active=True)
-                        rep.recording = saved
-                        rep.recording_id = saved.id
-                        self._active_recording = saved
+                            if rep.mode == "hybrid" and rep.status == ExecutionStatus.PASS and rep.recording is not None and save_rec and active_tc_id is not None:
+                                saved = rec_svc.save(active_tc_id, rep.recording, make_active=True)
+                                self._active_recording = saved
+                    else:
+                        rep = orch.run(
+                            url=row_url,
+                            objective=row_obj,
+                            expected_results=row_expected,
+                            secrets=secrets,
+                            dataset_row=ds_row,
+                            stop_event=self._stop_event,
+                            pause_event=self._pause_event,
+                            approval_callback=approval_cb,
+                            intervention_callback=intervention_cb,
+                            session_name=session_name,
+                            event_callback=lambda ev: self._signals.event.emit(ev),
+                            test_case_id=active_tc_id,
+                        )
+                        if rep.status == ExecutionStatus.PASS and rep.recording is not None and save_rec and self.db is not None:
+                            tc_id = active_tc_id
+                            if tc_id is None:
+                                tc = TestCaseService(self.db).create(
+                                    name=objective[:60] or "Recorded Run",
+                                    instruction=objective,
+                                    expected_results="|".join(expected),
+                                    url=url,
+                                    project_name=project_name,
+                                )
+                                tc_id = tc.id
+                                self._active_test_case_id = tc_id
+                            saved = RecordingService(self.db).save(tc_id, rep.recording, make_active=True)
+                            rep.recording = saved
+                            rep.recording_id = saved.id
+                            self._active_recording = saved
+                    if self.db is not None and rep is not None:
+                        try:
+                            self.db.save_execution_report(
+                                rep, project_name=project_name, environment_name=env_name, test_case_id=active_tc_id
+                            )
+                        except Exception as exc:  # noqa: BLE001
+                            self._signals.log.emit(f"Could not save run to history database: {exc}")
             except Exception as exc:  # noqa: BLE001 - never leave the UI stuck in "running"
                 rep = ExecutionReport(
                     run_id="error",
@@ -579,15 +632,8 @@ class AITestingScreen(QWidget):
                     started_at=datetime.now().isoformat(timespec="seconds"),
                     summary=f"Unexpected error before/while running: {exc}",
                 )
-            else:
-                if self.db is not None:
-                    try:
-                        self.db.save_execution_report(
-                            rep, project_name=project_name, environment_name=env_name
-                        )
-                    except Exception as exc:  # noqa: BLE001
-                        self._signals.log.emit(f"Could not save run to history database: {exc}")
-            self._signals.finished.emit(rep)
+            if rep is not None:
+                self._signals.finished.emit(rep)
 
         self._worker_thread = threading.Thread(target=worker, daemon=True)
         self._worker_thread.start()

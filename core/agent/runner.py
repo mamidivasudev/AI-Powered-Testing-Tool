@@ -47,7 +47,8 @@ def run_test_case(
     render = (lambda t: DatasetService.render_template(t, dataset_row)) if dataset_row is not None else (lambda t: t)
     target_url = render(url_override or test_case.url)
     instruction = render(test_case.instruction)
-    expected = [e.strip() for e in render(test_case.expected_results).split("|") if e.strip()]
+    row_expected = DatasetService.extract_row_expected(dataset_row) if dataset_row is not None else []
+    expected = row_expected or [e.strip() for e in render(test_case.expected_results).split("|") if e.strip()]
 
     rec_svc = RecordingService(db) if db is not None else None
     active_rec = rec_svc.get_active(test_case.id) if rec_svc is not None else None

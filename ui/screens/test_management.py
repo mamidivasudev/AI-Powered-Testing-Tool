@@ -54,6 +54,7 @@ from core.observation.element_picker import ElementPicker
 from core.recording.exporters import export_playwright_python, export_recording_json
 from database.repositories.db import DatabaseManager
 from reporting.exporters.exporter import ReportExporter
+from services.components.service import ComponentService
 from services.datasets.service import DatasetService
 from services.recordings.service import RecordingService
 from services.test_cases.keyword_parser import (
@@ -347,6 +348,8 @@ class ViewStepsDialog(QDialog):
             ("Move Down", self._move_down),
             ("Edit Value", self._edit_value),
             ("Delete Step", self._delete_step),
+            ("Insert Component", self._insert_component),
+            ("Save as Component", self._save_as_component),
         ]:
             b = QPushButton(label)
             b.setObjectName("SecondaryButton")
@@ -460,6 +463,33 @@ class ViewStepsDialog(QDialog):
         if 0 <= r < len(self.rec.steps):
             self.rec.steps[r].enabled = not self.rec.steps[r].enabled
             self._populate()
+
+    def _insert_component(self) -> None:
+        svc = ComponentService(self.rec_svc.db)
+        comps = svc.list_components()
+        if not comps:
+            QMessageBox.information(self, "No Components", "Save steps as a reusable component first.")
+            return
+        names = [f"{c.name} (v{c.version})" for c in comps]
+        choice, ok = QInputDialog.getItem(self, "Insert Reusable Component", "Component:", names, 0, False)
+        if not ok or not choice:
+            return
+        comp = comps[names.index(choice)]
+        c_steps, c_asserts = svc.instantiate(comp)
+        self.rec.steps.extend(c_steps)
+        self.rec.assertions.extend(c_asserts)
+        self._populate()
+        self._populate_assertions()
+
+    def _save_as_component(self) -> None:
+        if not self.rec.steps:
+            QMessageBox.warning(self, "Empty", "No steps to save as a component.")
+            return
+        name, ok = QInputDialog.getText(self, "Save Reusable Component", "Component Name (e.g. Login):")
+        if not ok or not name.strip():
+            return
+        ComponentService(self.rec_svc.db).save_component(name.strip(), self.rec.steps, self.rec.assertions)
+        QMessageBox.information(self, "Saved", f"Saved reusable component '{name.strip()}'.")
 
     def _populate_assertions(self) -> None:
         step_map = {s.step_id: f"After Step {s.index}" for s in self.rec.steps}
@@ -1143,11 +1173,21 @@ class TestSuitesScreen(QWidget):
         left_card, left_lay = make_card("Saved Suites", icon_name="test_suites")
         self.suite_list = QListWidget()
         left_lay.addWidget(self.suite_list)
-        ref_btn = QPushButton(" Refresh Suites")
+        suite_act_row = QHBoxLayout()
+        ref_btn = QPushButton(" Refresh")
         ref_btn.setObjectName("OutlinePurpleButton")
         ref_btn.setIcon(svg_icon("refresh", "#ddd6fe", 14))
         ref_btn.clicked.connect(self.refresh)
-        left_lay.addWidget(ref_btn)
+        dup_suite_btn = QPushButton(" Duplicate")
+        dup_suite_btn.setObjectName("SecondaryButton")
+        dup_suite_btn.clicked.connect(self._duplicate_suite)
+        del_suite_btn = QPushButton(" Delete")
+        del_suite_btn.setObjectName("DangerButton")
+        del_suite_btn.clicked.connect(self._delete_suite)
+        suite_act_row.addWidget(ref_btn)
+        suite_act_row.addWidget(dup_suite_btn)
+        suite_act_row.addWidget(del_suite_btn)
+        left_lay.addLayout(suite_act_row)
 
         # ---- Run options (suites can now be executed from the UI)
         cfg_lbl = QLabel("Run Configuration")
@@ -1173,7 +1213,10 @@ class TestSuitesScreen(QWidget):
         self.run_btn = QPushButton(" Run Suite")
         self.run_btn.setObjectName("PrimaryButton")
         self.run_btn.setIcon(svg_icon("play", "#ffffff", 14))
-        self.run_btn.clicked.connect(self._run_suite)
+        self.run_btn.clicked.connect(lambda: self._run_suite(failed_only=False))
+        self.rerun_failed_btn = QPushButton(" Run Failed")
+        self.rerun_failed_btn.setObjectName("OutlinePurpleButton")
+        self.rerun_failed_btn.clicked.connect(lambda: self._run_suite(failed_only=True))
         self.stop_btn = QPushButton(" Stop")
         self.stop_btn.setObjectName("DangerButton")
         self.stop_btn.setIcon(svg_icon("stop", "#fecdd3", 14))
@@ -1181,6 +1224,7 @@ class TestSuitesScreen(QWidget):
         self.stop_btn.clicked.connect(self._stop_suite)
         run_row.addWidget(self.run_mode_combo, stretch=1)
         run_row.addWidget(self.run_btn, stretch=2)
+        run_row.addWidget(self.rerun_failed_btn, stretch=1)
         run_row.addWidget(self.stop_btn, stretch=1)
         left_lay.addLayout(run_row)
         self.run_log = QTextEdit()
@@ -1193,7 +1237,10 @@ class TestSuitesScreen(QWidget):
         right_card, right_lay = make_card("Create / Edit Test Suite", icon_name="edit")
         self.suite_name = QLineEdit()
         self.suite_name.setPlaceholderText("e.g. Smoke Suite")
+        self.suite_type_combo = QComboBox()
+        self.suite_type_combo.addItems(["Regression", "Smoke", "Sanity", "Functional", "E2E", "Custom"])
         self.stop_fail_chk = QCheckBox("Stop on Failure")
+        self.parallel_chk = QCheckBox("Controlled Parallel Execution")
         self.cases_list = QListWidget()
         self.cases_list.setSelectionMode(QListWidget.SelectionMode.MultiSelection)
 
@@ -1201,7 +1248,14 @@ class TestSuitesScreen(QWidget):
         sn_lbl.setObjectName("CardLabel")
         right_lay.addWidget(sn_lbl)
         right_lay.addWidget(make_icon_input(self.suite_name, "tag"))
-        right_lay.addWidget(self.stop_fail_chk)
+        st_lbl = QLabel("Suite Type")
+        st_lbl.setObjectName("CardLabel")
+        right_lay.addWidget(st_lbl)
+        right_lay.addWidget(self.suite_type_combo)
+        opts_r = QHBoxLayout()
+        opts_r.addWidget(self.stop_fail_chk)
+        opts_r.addWidget(self.parallel_chk)
+        right_lay.addLayout(opts_r)
         sc_lbl = QLabel("Select Test Cases (Ctrl+Click for multiple)")
         sc_lbl.setObjectName("CardLabel")
         right_lay.addWidget(sc_lbl)
@@ -1242,7 +1296,7 @@ class TestSuitesScreen(QWidget):
             self.cases_list.addItem(item)
 
     # ------------------------------------------------------------------ run
-    def _run_suite(self) -> None:
+    def _run_suite(self, failed_only: bool = False) -> None:
         row = self.suite_list.currentRow()
         if row < 0 or row >= len(self._suite_ids):
             QMessageBox.warning(self, "No suite", "Select a suite in the list first.")
@@ -1266,11 +1320,12 @@ class TestSuitesScreen(QWidget):
                 QMessageBox.warning(self, "Credential error", str(exc))
                 return
         ds = self.run_ds_combo.currentData()
-        rows = self.ds_svc.get_rows(ds) if ds is not None else None
+        rows = self.ds_svc.get_rows(ds, enabled_only=True) if ds is not None else None
 
         self._stop_event.clear()
         self.run_log.clear()
         self.run_btn.setEnabled(False)
+        self.rerun_failed_btn.setEnabled(False)
         self.stop_btn.setEnabled(True)
 
         suite_mode = self.run_mode_combo.currentText()
@@ -1286,6 +1341,7 @@ class TestSuitesScreen(QWidget):
                     dataset_rows=rows,
                     stop_event=self._stop_event,
                     mode=suite_mode,  # type: ignore[arg-type]
+                    failed_only=failed_only,
                     on_case_done=lambda tc, rep: self._signals.case_done.emit(
                         f"{tc.name} [{rep.mode}]: {rep.status.value} - {rep.summary}"
                     ),
@@ -1298,6 +1354,18 @@ class TestSuitesScreen(QWidget):
         self._worker = threading.Thread(target=worker, daemon=True)
         self._worker.start()
 
+    def _duplicate_suite(self) -> None:
+        row = self.suite_list.currentRow()
+        if 0 <= row < len(self._suite_ids):
+            self.suite_svc.duplicate_suite(self._suite_ids[row])
+            self.refresh()
+
+    def _delete_suite(self) -> None:
+        row = self.suite_list.currentRow()
+        if 0 <= row < len(self._suite_ids):
+            self.suite_svc.delete_suite(self._suite_ids[row])
+            self.refresh()
+
     def _stop_suite(self) -> None:
         self._stop_event.set()
         self.run_log.append("Stopping after the current case...")
@@ -1308,6 +1376,7 @@ class TestSuitesScreen(QWidget):
     def _on_suite_finished(self, text: str) -> None:
         self.run_log.append(text)
         self.run_btn.setEnabled(True)
+        self.rerun_failed_btn.setEnabled(True)
         self.stop_btn.setEnabled(False)
         if self.on_run_finished:
             self.on_run_finished()
@@ -1318,9 +1387,84 @@ class TestSuitesScreen(QWidget):
         if not name or not ids:
             QMessageBox.warning(self, "Missing Input", "Enter Suite Name and select at least one Test Case.")
             return
-        self.suite_svc.create_suite(name, ids, stop_on_failure=self.stop_fail_chk.isChecked())
+        self.suite_svc.create_suite(
+            name,
+            ids,
+            stop_on_failure=self.stop_fail_chk.isChecked(),
+            suite_type=self.suite_type_combo.currentText(),
+            parallel=self.parallel_chk.isChecked(),
+        )
         self.suite_name.clear()
         self.refresh()
+
+
+class DatasetEditorDialog(QDialog):
+    """Preview, edit cells, toggle row enable/disable, and save dataset rows."""
+
+    def __init__(self, ds, ds_svc: DatasetService, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.ds = ds
+        self.ds_svc = ds_svc
+        self.rows = ds_svc.get_rows(ds, enabled_only=False)
+        cols = list(dict.fromkeys(k for r in self.rows for k in r.keys() if k != "__enabled"))
+        self._cols = cols or ["TEST_USERNAME", "TEST_PASSWORD", "EXPECTED_RESULT"]
+        self.setWindowTitle(f"Dataset Editor — {ds.name} ({ds.source_type})")
+        self.resize(780, 440)
+
+        lay = QVBoxLayout(self)
+        self.table = QTableWidget(0, len(self._cols) + 1)
+        self.table.setHorizontalHeaderLabels(["Enabled"] + self._cols)
+        lay.addWidget(self.table)
+        self._populate()
+
+        btn_row = QHBoxLayout()
+        add_b = QPushButton("Add Row")
+        add_b.setObjectName("SecondaryButton")
+        add_b.clicked.connect(self._add_row)
+        del_b = QPushButton("Delete Row")
+        del_b.setObjectName("DangerButton")
+        del_b.clicked.connect(self._del_row)
+        save_b = QPushButton("Save Dataset")
+        save_b.setObjectName("PrimaryButton")
+        save_b.clicked.connect(self._save)
+        btn_row.addWidget(add_b)
+        btn_row.addWidget(del_b)
+        btn_row.addStretch()
+        btn_row.addWidget(save_b)
+        lay.addLayout(btn_row)
+
+    def _populate(self) -> None:
+        self.table.setRowCount(0)
+        for row in self.rows:
+            r = self.table.rowCount()
+            self.table.insertRow(r)
+            chk = QCheckBox()
+            chk.setChecked(row.get("__enabled", True) is not False)
+            self.table.setCellWidget(r, 0, chk)
+            for c_idx, col in enumerate(self._cols, start=1):
+                self.table.setItem(r, c_idx, QTableWidgetItem(str(row.get(col, ""))))
+
+    def _add_row(self) -> None:
+        self.rows.append({c: "" for c in self._cols})
+        self._populate()
+
+    def _del_row(self) -> None:
+        r = self.table.currentRow()
+        if 0 <= r < len(self.rows):
+            self.rows.pop(r)
+            self._populate()
+
+    def _save(self) -> None:
+        new_rows: list[dict[str, Any]] = []
+        for r in range(self.table.rowCount()):
+            chk = self.table.cellWidget(r, 0)
+            entry: dict[str, Any] = {"__enabled": bool(chk.isChecked()) if chk else True}  # type: ignore[union-attr]
+            for c_idx, col in enumerate(self._cols, start=1):
+                item = self.table.item(r, c_idx)
+                entry[col] = item.text() if item else ""
+            new_rows.append(entry)
+        self.ds_svc.save_dataset(self.ds.name, self.ds.source_type, new_rows)
+        self.accept()
 
 
 class TestDataScreen(QWidget):
@@ -1354,11 +1498,18 @@ class TestDataScreen(QWidget):
 
         self.ds_list = QListWidget()
         ds_lay.addWidget(self.ds_list, stretch=1)
+        ds_btn_row = QHBoxLayout()
         imp_btn = QPushButton(" Import Dataset File...")
         imp_btn.setObjectName("OutlinePurpleButton")
         imp_btn.setIcon(svg_icon("upload", "#ddd6fe", 15))
         imp_btn.clicked.connect(self._import_dataset)
-        ds_lay.addWidget(imp_btn)
+        edit_ds_btn = QPushButton(" Preview / Edit")
+        edit_ds_btn.setObjectName("SecondaryButton")
+        edit_ds_btn.setIcon(svg_icon("edit", "#e2e8f0", 15))
+        edit_ds_btn.clicked.connect(self._edit_dataset)
+        ds_btn_row.addWidget(imp_btn)
+        ds_btn_row.addWidget(edit_ds_btn)
+        ds_lay.addLayout(ds_btn_row)
         cols.addWidget(ds_card, stretch=1)
 
         cred_card, cred_lay = make_card("Secure Credentials (OS Keyring)", icon_name="key")
@@ -1423,9 +1574,10 @@ class TestDataScreen(QWidget):
         self._eye_btn.setIcon(svg_icon("eye_off" if self._pass_visible else "eye", "#94a3b8", 16))
 
     def refresh(self) -> None:
+        self._datasets = self.ds_svc.list_datasets()
         self._all_ds = [
             f"{ds.name} [{ds.source_type}] — {len(self.ds_svc.get_rows(ds))} rows"
-            for ds in self.ds_svc.list_datasets()
+            for ds in self._datasets
         ]
         self._filter_datasets(self.ds_search.text())
         self.cred_list.clear()
@@ -1435,9 +1587,20 @@ class TestDataScreen(QWidget):
     def _filter_datasets(self, query: str) -> None:
         q = query.strip().lower()
         self.ds_list.clear()
-        for item_txt in getattr(self, "_all_ds", []):
+        self._filtered_ds = []
+        for idx, item_txt in enumerate(getattr(self, "_all_ds", [])):
             if not q or q in item_txt.lower():
                 self.ds_list.addItem(item_txt)
+                if idx < len(getattr(self, "_datasets", [])):
+                    self._filtered_ds.append(self._datasets[idx])
+
+    def _edit_dataset(self) -> None:
+        r = self.ds_list.currentRow()
+        if not (0 <= r < len(getattr(self, "_filtered_ds", []))):
+            QMessageBox.information(self, "Select Dataset", "Select a dataset first.")
+            return
+        DatasetEditorDialog(self._filtered_ds[r], self.ds_svc, self).exec()
+        self.refresh()
 
     def _import_dataset(self) -> None:
         path_str, _ = QFileDialog.getOpenFileName(

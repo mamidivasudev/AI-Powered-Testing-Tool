@@ -13,6 +13,9 @@ from openpyxl import load_workbook
 
 from database.models.entities import TestDatasetRow
 from database.repositories.db import DatabaseManager
+from services.datasets.variables import SyntheticDataGenerator
+
+_SENSITIVE_COL_TOKENS = ("password", "secret", "token", "api_key", "pin")
 
 
 class DatasetService:
@@ -85,15 +88,45 @@ class DatasetService:
             return db.query(TestDatasetRow).order_by(TestDatasetRow.id.desc()).all()
 
     @staticmethod
-    def get_rows(dataset: TestDatasetRow) -> list[dict[str, Any]]:
-        return list(json.loads(dataset.rows_json or "[]"))
+    def get_rows(dataset: TestDatasetRow, enabled_only: bool = False) -> list[dict[str, Any]]:
+        rows = list(json.loads(dataset.rows_json or "[]"))
+        if enabled_only:
+            return [r for r in rows if r.get("__enabled", True) is not False]
+        return rows
 
     @staticmethod
-    def render_template(template: str, row: dict[str, Any]) -> str:
-        """Substitute {{column}} and dynamic synthetic variables ({{TIMESTAMP}}, {{UNIQUE_ID}})."""
-        out = template
-        out = out.replace("{{TIMESTAMP}}", datetime.now().strftime("%Y%m%d%H%M%S"))
-        out = out.replace("{{UNIQUE_ID}}", uuid4().hex[:8])
+    def extract_row_expected(row: dict[str, Any]) -> list[str]:
+        """Return per-row expected results from EXPECTED_RESULT / expected_result / EXPECTED."""
+        for key in ("EXPECTED_RESULT", "expected_result", "EXPECTED", "expected"):
+            raw = row.get(key)
+            if raw is not None and str(raw).strip():
+                return [part.strip() for part in str(raw).split("|") if part.strip()]
+        return []
+
+    @staticmethod
+    def mask_sensitive_row(row: dict[str, Any]) -> dict[str, Any]:
+        """Mask sensitive columns for safe preview/logging."""
+        masked: dict[str, Any] = {}
+        for k, v in row.items():
+            low = str(k).lower()
+            if any(tok in low for tok in _SENSITIVE_COL_TOKENS) and v:
+                masked[k] = "***"
+            else:
+                masked[k] = v
+        return masked
+
+    @staticmethod
+    def render_template(
+        template: str,
+        row: dict[str, Any],
+        scoped_vars: dict[str, str] | None = None,
+        seed: int | None = None,
+    ) -> str:
+        """Substitute {{column}}, scoped variables, and synthetic generators."""
+        out = SyntheticDataGenerator(seed=seed).render(template)
+        if scoped_vars:
+            for k, v in scoped_vars.items():
+                out = out.replace(f"{{{{{k}}}}}", str(v))
         for k, v in row.items():
             out = out.replace(f"{{{{{k}}}}}", "" if v is None else str(v))
         return out
