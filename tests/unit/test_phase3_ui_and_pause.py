@@ -88,3 +88,32 @@ def test_orchestrator_pause_resume_and_live_events() -> None:
         assert any(ev.get("type") == "status" and "Paused" in ev.get("text", "") for ev in events)
     finally:
         server.stop()
+
+
+def test_ensure_host_allowed_prompts_and_adds_host(tmp_path: Path, monkeypatch: Any) -> None:
+    from PySide6.QtWidgets import QMessageBox
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    _ = QApplication.instance() or QApplication([])
+    win = MainWindow()
+    try:
+        screen = win.ai_testing
+        screen.project_store = ProjectStore(path=tmp_path / "projects.json")
+        screen._projects = screen.project_store.load()
+        screen.project_combo.setCurrentIndex(0)
+        screen.env_combo.setCurrentIndex(0)
+
+        # Existing allowed host (localhost) should pass without prompting
+        assert screen._ensure_host_allowed("http://127.0.0.1:8080/login") is True
+
+        # Unrecognized host should prompt and, on Yes, persist to allowed_hosts
+        monkeypatch.setattr(QMessageBox, "question", lambda *a, **kw: QMessageBox.StandardButton.Yes)
+        assert screen._ensure_host_allowed("https://malvitha.com/admin") is True
+        env = screen._projects[0].environments[0]
+        assert "malvitha.com" in env.allowed_hosts
+
+        # Already added now, should pass even if user would decline
+        monkeypatch.setattr(QMessageBox, "question", lambda *a, **kw: QMessageBox.StandardButton.No)
+        assert screen._ensure_host_allowed("https://malvitha.com/admin") is True
+    finally:
+        win.close()

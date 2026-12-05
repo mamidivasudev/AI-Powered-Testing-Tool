@@ -475,7 +475,7 @@ class AITestingScreen(QWidget):
             return True
         env = self._projects[p_idx].environments[e_idx]
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
-        if SafetyPolicyEngine._host_matches(hostname, env.allowed_hosts, port):
+        if SafetyPolicyEngine()._host_matches(hostname, env.allowed_hosts, port):
             return True
         ans = QMessageBox.question(
             self,
