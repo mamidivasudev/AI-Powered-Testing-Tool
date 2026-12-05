@@ -30,16 +30,22 @@ class ProjectsScreen(QWidget):
         project_store: ProjectStore,
         on_changed: Callable[[], None] | None = None,
         parent: QWidget | None = None,
+        db=None,
     ) -> None:
         super().__init__(parent)
         self.store = project_store
         self.on_changed = on_changed
+        self.db = db
         self.projects: list[ProjectProfile] = []
         self._filtered_indices: list[int] = []
 
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 18, 24, 18)
         root.setSpacing(14)
+
+        builds_btn = QPushButton(" Builds & Releases")
+        builds_btn.setObjectName("OutlinePurpleButton")
+        builds_btn.clicked.connect(self._open_builds)
 
         new_proj_focus_btn = QPushButton(" New Project")
         new_proj_focus_btn.setObjectName("PrimaryButton")
@@ -52,7 +58,7 @@ class ProjectsScreen(QWidget):
                 "Projects & Environments",
                 "Manage testing projects and environment safety policies",
                 "projects",
-                right_widgets=[new_proj_focus_btn],
+                right_widgets=[builds_btn, new_proj_focus_btn],
             )
         )
 
@@ -125,6 +131,13 @@ class ProjectsScreen(QWidget):
 
         root.addLayout(cols, stretch=1)
         self.reload()
+
+    def _open_builds(self) -> None:
+        if self.db is None:
+            return
+        from ui.screens.quality import BuildsDialog
+
+        BuildsDialog(self.db, self).exec()
 
     def reload(self) -> None:
         self.projects = self.store.load()

@@ -73,6 +73,7 @@ class DatabaseManager:
                     run_id=report.run_id,
                     project_name=project_name,
                     environment_name=environment_name,
+                    build_number=report.build_version,
                     test_case_id=test_case_id,
                     suite_id=suite_id,
                     mode=report.mode,

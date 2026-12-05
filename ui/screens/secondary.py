@@ -41,8 +41,9 @@ from ui.themes.icons import svg_icon
 class HistoryScreen(QWidget):
     """Browse past JSON execution reports from storage/reports/."""
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, db=None) -> None:
         super().__init__(parent)
+        self.db = db
         self._paths: list[Path] = []
         self._records: list[tuple[Path, dict[str, Any]]] = []
         self._selected_data: dict[str, Any] | None = None
@@ -51,6 +52,14 @@ class HistoryScreen(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 18, 24, 18)
         root.setSpacing(12)
+
+        defects_btn = QPushButton(" Defects & Retest")
+        defects_btn.setObjectName("OutlinePurpleButton")
+        defects_btn.clicked.connect(self._open_defects)
+
+        create_def_btn = QPushButton(" Create Defect")
+        create_def_btn.setObjectName("SecondaryButton")
+        create_def_btn.clicked.connect(self._create_defect_from_selected)
 
         refresh_btn = QPushButton(" Refresh History")
         refresh_btn.setObjectName("SecondaryButton")
@@ -62,7 +71,7 @@ class HistoryScreen(QWidget):
                 "Execution History & Reports",
                 "View past executions, analyze results and access detailed reports",
                 "reports",
-                right_widgets=[refresh_btn],
+                right_widgets=[defects_btn, create_def_btn, refresh_btn],
             )
         )
 
@@ -153,6 +162,26 @@ class HistoryScreen(QWidget):
         root.addWidget(det_card, stretch=1)
 
         self.refresh_data()
+
+    def _open_defects(self) -> None:
+        if self.db is None:
+            return
+        from ui.screens.quality import DefectsDialog
+
+        DefectsDialog(self.db, self).exec()
+
+    def _create_defect_from_selected(self) -> None:
+        if self.db is None:
+            return
+        row = self.table.currentRow()
+        if not (0 <= row < len(self._paths)):
+            QMessageBox.information(self, "Select Run", "Select a failed execution run first.")
+            return
+        from services.defects.service import DefectService
+
+        rep = ExecutionReport.model_validate_json(self._paths[row].read_text(encoding="utf-8"))
+        defect = DefectService(self.db).create_from_report(rep)
+        QMessageBox.information(self, "Defect Created", f"Created {defect.defect_code}: {defect.title}")
 
     def refresh_data(self) -> None:
         self._records = []

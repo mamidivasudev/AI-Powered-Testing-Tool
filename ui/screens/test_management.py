@@ -756,11 +756,15 @@ class TestCasesScreen(QWidget):
         root.setContentsMargins(24, 18, 24, 18)
         root.setSpacing(12)
 
+        rtm_btn = QPushButton(" Requirements & RTM")
+        rtm_btn.setObjectName("OutlinePurpleButton")
+        rtm_btn.clicked.connect(self._open_rtm)
         root.addLayout(
             make_page_header(
                 "Test Case Management",
                 "Create, edit, organize and manage automated test cases",
                 "test_cases",
+                right_widgets=[rtm_btn],
             )
         )
 
@@ -905,6 +909,11 @@ class TestCasesScreen(QWidget):
 
         root.addLayout(cols, stretch=1)
         self.refresh()
+
+    def _open_rtm(self) -> None:
+        from ui.screens.quality import RequirementsRTMDialog
+
+        RequirementsRTMDialog(self.svc.db, self).exec()
 
     def refresh(self) -> None:
         self._cases = self.svc.list_all()
@@ -1271,6 +1280,11 @@ class TestSuitesScreen(QWidget):
         root.addLayout(cols, stretch=1)
         self.refresh()
 
+    def _open_rtm(self) -> None:
+        from ui.screens.quality import RequirementsRTMDialog
+
+        RequirementsRTMDialog(self.svc.db, self).exec()
+
     def refresh(self) -> None:
         self.suite_list.clear()
         self._suite_ids = []
@@ -1573,6 +1587,11 @@ class TestDataScreen(QWidget):
         )
         self._eye_btn.setIcon(svg_icon("eye_off" if self._pass_visible else "eye", "#94a3b8", 16))
 
+    def _open_rtm(self) -> None:
+        from ui.screens.quality import RequirementsRTMDialog
+
+        RequirementsRTMDialog(self.svc.db, self).exec()
+
     def refresh(self) -> None:
         self._datasets = self.ds_svc.list_datasets()
         self._all_ds = [
@@ -1698,6 +1717,11 @@ class ReportsScreen(QWidget):
 
         root.addWidget(card, stretch=1)
         self.refresh()
+
+    def _open_rtm(self) -> None:
+        from ui.screens.quality import RequirementsRTMDialog
+
+        RequirementsRTMDialog(self.svc.db, self).exec()
 
     def refresh(self) -> None:
         self._records = []
