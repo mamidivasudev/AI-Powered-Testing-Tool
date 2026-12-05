@@ -83,7 +83,9 @@ class ExecutionConfig(BaseModel):
     action_timeout_ms: int = 5000
     navigation_timeout_ms: int = 15000
     allowed_hosts: list[str] = Field(default_factory=lambda: ["localhost", "127.0.0.1"])
-    allowed_asset_hosts: list[str] = Field(default_factory=list)
+    allowed_asset_hosts: list[str] = Field(
+        default_factory=lambda: ["*.gstatic.com", "*.googleapis.com", "*.firebaseio.com", "*.firebaseapp.com"]
+    )
     allowed_methods: list[str] = Field(default_factory=lambda: ["GET", "HEAD", "OPTIONS", "POST"])
     blocked_endpoint_patterns: list[str] = Field(
         default_factory=lambda: [
@@ -106,6 +108,7 @@ class ExecutionConfig(BaseModel):
     heal_min_confidence: float = 0.8
     healing_policy: str = "auto_low_risk"  # disabled | suggest_only | require_approval | auto_low_risk
     auto_save_recording_on_pass: bool = True
+    require_reset_pin: bool = False
     require_reset_pin: bool = False
 
 

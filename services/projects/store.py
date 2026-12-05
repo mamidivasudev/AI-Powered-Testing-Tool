@@ -15,7 +15,9 @@ class EnvironmentProfile(BaseModel):
     name: str
     base_url: str = "http://127.0.0.1:8000"
     allowed_hosts: list[str] = Field(default_factory=lambda: ["localhost", "127.0.0.1"])
-    allowed_asset_hosts: list[str] = Field(default_factory=list)
+    allowed_asset_hosts: list[str] = Field(
+        default_factory=lambda: ["*.gstatic.com", "*.googleapis.com", "*.firebaseio.com", "*.firebaseapp.com"]
+    )
     read_only: bool = False
     allow_destructive: bool = False
     require_approval_for_sensitive: bool = False
