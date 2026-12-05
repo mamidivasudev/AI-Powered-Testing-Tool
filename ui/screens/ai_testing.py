@@ -12,6 +12,7 @@ from typing import Any, Callable
 from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -805,7 +806,7 @@ class AITestingScreen(QWidget):
         row2 = QHBoxLayout()
         cancel_b = QPushButton("Cancel")
         cancel_b.setObjectName("DangerButton")
-        stop_b = QPushButton("Stop & Review")
+        stop_b = QPushButton("Stop && Review")
         stop_b.setObjectName("PrimaryButton")
         row2.addWidget(cancel_b)
         row2.addWidget(stop_b)
@@ -854,6 +855,11 @@ class AITestingScreen(QWidget):
                 timer.stop()
         timer.timeout.connect(tick)
         timer.start(100)
+        dlg.adjustSize()
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            geo = screen.availableGeometry()
+            dlg.move(geo.right() - dlg.width() - 24, geo.top() + 24)
         dlg.exec()
         timer.stop()
 
