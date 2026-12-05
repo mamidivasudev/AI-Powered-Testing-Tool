@@ -167,12 +167,17 @@ class ManualRecorder:
             config=self.settings.execution,
             request_validator=lambda req_url, method, is_nav: self._validate_req(req_url, method, is_nav),
         )
-        self.browser.start()
-        assert self.browser._context is not None
-        self.browser._context.add_init_script(_RECORDER_INIT_SCRIPT)
-        self.browser.page.expose_binding("__recordOnceEvent", self._on_js_event)
-        self.browser.navigate(url)
-        self._last_url = self.browser.page.url
+        try:
+            self.browser.start()
+            assert self.browser._context is not None
+            self.browser._context.add_init_script(_RECORDER_INIT_SCRIPT)
+            self.browser.page.expose_binding("__recordOnceEvent", self._on_js_event)
+            self.browser.navigate(url)
+            self._last_url = self.browser.page.url
+        except Exception:
+            self.browser.close()
+            self.browser = None
+            raise
 
     def _validate_req(self, req_url: str, method: str, is_nav: bool) -> bool:
         dec = self.safety.validate_network_request(req_url, method, is_nav)

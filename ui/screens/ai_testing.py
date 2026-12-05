@@ -64,6 +64,11 @@ class _RunSignals(QObject):
     intervention_needed = Signal(object)
 
 
+class _RecSignals(QObject):
+    step_count = Signal(int)
+    error = Signal(str)
+
+
 class AITestingScreen(QWidget):
     """Primary autonomous testing workspace."""
 
@@ -775,12 +780,34 @@ class AITestingScreen(QWidget):
             run_settings.execution.allowed_asset_hosts = list(env.allowed_asset_hosts)
             run_settings.execution.read_only = env.read_only
 
-        recorder = ManualRecorder(settings=run_settings)
-        try:
-            recorder.start(url)
-        except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(self, "Recorder Error", str(exc))
-            return
+        expected = [e.strip() for e in self.expected_input.text().split("|") if e.strip()]
+        done_evt = threading.Event()
+        rec_signals = _RecSignals()
+        rec_holder: dict[str, Any] = {"rec": None, "error": ""}
+
+        recorder = ManualRecorder(
+            settings=run_settings,
+            on_step=lambda count: rec_signals.step_count.emit(count),
+        )
+
+        def rec_worker() -> None:
+            try:
+                recorder.start(url)
+                while not done_evt.is_set():
+                    try:
+                        recorder.poll(80)
+                    except Exception:  # noqa: BLE001
+                        break
+                rec_holder["rec"] = recorder.stop(
+                    expected_results=expected,
+                    test_case_id=self._active_test_case_id,
+                )
+            except Exception as exc:  # noqa: BLE001
+                rec_holder["error"] = str(exc)
+                rec_signals.error.emit(str(exc))
+
+        rec_thread = threading.Thread(target=rec_worker, daemon=True)
+        rec_thread.start()
 
         dlg = QDialog(self)
         dlg.setWindowTitle("Manual Recorder Toolbar")
@@ -812,8 +839,17 @@ class AITestingScreen(QWidget):
         row2.addWidget(stop_b)
         lay.addLayout(row2)
 
-        def _update_lbl() -> None:
-            cnt_lbl.setText(f"Recorded steps: {recorder.step_count} | Assertions: {len(manual_assertions)}")
+        def _update_lbl(count: int | None = None) -> None:
+            sc = recorder.step_count if count is None else count
+            cnt_lbl.setText(f"Recorded steps: {sc} | Assertions: {len(manual_assertions)}")
+
+        def _on_rec_err(msg: str) -> None:
+            cancelled["flag"] = True
+            dlg.reject()
+            QMessageBox.warning(self, "Recorder Error", msg)
+
+        rec_signals.step_count.connect(_update_lbl)
+        rec_signals.error.connect(_on_rec_err)
 
         def toggle_p() -> None:
             if recorder.paused:
@@ -846,26 +882,17 @@ class AITestingScreen(QWidget):
         cancel_b.clicked.connect(on_cancel)
         stop_b.clicked.connect(dlg.accept)
 
-        timer = QTimer(dlg)
-        def tick() -> None:
-            try:
-                recorder.poll(80)
-                _update_lbl()
-            except Exception:  # noqa: BLE001
-                timer.stop()
-        timer.timeout.connect(tick)
-        timer.start(100)
         dlg.adjustSize()
         screen = QApplication.primaryScreen()
         if screen is not None:
             geo = screen.availableGeometry()
             dlg.move(geo.right() - dlg.width() - 24, geo.top() + 24)
         dlg.exec()
-        timer.stop()
+        done_evt.set()
+        rec_thread.join(timeout=10)
 
-        expected = [e.strip() for e in self.expected_input.text().split("|") if e.strip()]
-        rec = recorder.stop(expected_results=expected, test_case_id=self._active_test_case_id)
-        if cancelled["flag"]:
+        rec = rec_holder["rec"]
+        if cancelled["flag"] or rec is None:
             return
         if manual_assertions:
             rec.assertions.extend(manual_assertions)
