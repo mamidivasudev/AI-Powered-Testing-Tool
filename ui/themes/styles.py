@@ -1,5 +1,9 @@
 """Dark (default, matching 10 reference screens) and Light QSS themes for RecordOnce AI."""
 
+from pathlib import Path
+
+_CHECK_SVG = (Path(__file__).resolve().parent / "check.svg").as_posix()
+
 DARK_QSS = """
 QMainWindow, QWidget#RootWidget, QDialog, QScrollArea, QScrollArea > QWidget > QWidget {
     background-color: #0b0e1f;
@@ -21,6 +25,7 @@ QCheckBox::indicator {
 QCheckBox::indicator:checked {
     background-color: #6d28d9;
     border: 1px solid #8b5cf6;
+    image: url(__CHECK_SVG__);
 }
 QListWidget {
     background-color: #0d1126;
@@ -345,7 +350,7 @@ QScrollBar::handle:vertical {
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
     height: 0px;
 }
-"""
+""".replace("__CHECK_SVG__", _CHECK_SVG)
 
 LIGHT_QSS = """
 QMainWindow, QWidget#RootWidget, QDialog, QScrollArea, QScrollArea > QWidget > QWidget {

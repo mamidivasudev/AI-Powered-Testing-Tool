@@ -36,13 +36,13 @@ from services.projects.store import ProjectStore
 MASTER_RESET_PIN = "1851421"
 
 RESET_CATEGORIES: list[tuple[str, str]] = [
-    ("executions", "Execution History, Reports, Screenshots & Traces"),
-    ("test_cases", "Test Cases, Recordings & Reusable Components"),
-    ("test_suites", "Test Suites & Scheduled Runs"),
+    ("executions", "Execution History, Reports, Screenshots && Traces"),
+    ("test_cases", "Test Cases, Recordings && Reusable Components"),
+    ("test_suites", "Test Suites && Scheduled Runs"),
     ("datasets", "Test Datasets (CSV / Excel / JSON)"),
-    ("quality", "Builds, Requirements, RTM & Defects"),
-    ("projects", "Projects & Environments (resets to default project)"),
-    ("sessions", "Saved Browser Sessions & Credential References"),
+    ("quality", "Builds, Requirements, RTM && Defects"),
+    ("projects", "Projects && Environments (resets to default project)"),
+    ("sessions", "Saved Browser Sessions && Credential References"),
 ]
 
 
