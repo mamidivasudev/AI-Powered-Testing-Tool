@@ -5,13 +5,16 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDialog,
     QDoubleSpinBox,
     QFileDialog,
     QGridLayout,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMessageBox,
@@ -23,6 +26,8 @@ from PySide6.QtWidgets import (
 
 from ai.ollama.client import OllamaClient, OllamaError
 from config.settings import AppSettings
+from database.repositories.db import DatabaseManager
+from services.backup.reset import MasterResetService, RESET_CATEGORIES
 from services.backup.service import BackupService
 from ui.components.widgets import (
     make_card,
@@ -33,6 +38,94 @@ from ui.components.widgets import (
 from ui.themes.icons import svg_icon, svg_pixmap
 
 
+class MasterResetDialog(QDialog):
+    """Select data categories to reset (Select All by default) and confirm with PIN."""
+
+    def __init__(self, db: DatabaseManager, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.svc = MasterResetService(db)
+        self.setWindowTitle("Master Reset — RecordOnce AI")
+        self.setMinimumWidth(480)
+
+        lay = QVBoxLayout(self)
+        lay.setSpacing(10)
+
+        warn = QLabel("<b>Select the data you want to permanently reset:</b>")
+        lay.addWidget(warn)
+
+        self.select_all_chk = QCheckBox("Select All")
+        self.select_all_chk.setChecked(True)
+        lay.addWidget(self.select_all_chk)
+
+        self._cat_checks: dict[str, QCheckBox] = {}
+        for key, label in RESET_CATEGORIES:
+            chk = QCheckBox(label)
+            chk.setChecked(True)
+            chk.stateChanged.connect(self._sync_select_all)
+            self._cat_checks[key] = chk
+            lay.addWidget(chk)
+
+        self.select_all_chk.stateChanged.connect(self._toggle_all)
+
+        self.backup_chk = QCheckBox("Create ZIP backup before resetting")
+        self.backup_chk.setChecked(False)
+        lay.addSpacing(6)
+        lay.addWidget(self.backup_chk)
+
+        btn_row = QHBoxLayout()
+        cancel_b = QPushButton("Cancel")
+        cancel_b.setObjectName("SecondaryButton")
+        cancel_b.clicked.connect(self.reject)
+        reset_b = QPushButton("Reset Selected Data")
+        reset_b.setObjectName("DangerButton")
+        reset_b.clicked.connect(self._confirm_and_reset)
+        btn_row.addStretch()
+        btn_row.addWidget(cancel_b)
+        btn_row.addWidget(reset_b)
+        lay.addLayout(btn_row)
+
+    def _toggle_all(self, state: int) -> None:
+        checked = state == Qt.CheckState.Checked.value
+        for chk in self._cat_checks.values():
+            chk.blockSignals(True)
+            chk.setChecked(checked)
+            chk.blockSignals(False)
+
+    def _sync_select_all(self) -> None:
+        all_checked = all(chk.isChecked() for chk in self._cat_checks.values())
+        self.select_all_chk.blockSignals(True)
+        self.select_all_chk.setChecked(all_checked)
+        self.select_all_chk.blockSignals(False)
+
+    def _confirm_and_reset(self) -> None:
+        selected = [k for k, chk in self._cat_checks.items() if chk.isChecked()]
+        if not selected:
+            QMessageBox.warning(self, "Nothing Selected", "Select at least one data category to reset.")
+            return
+
+        pin, ok = QInputDialog.getText(
+            self,
+            "PIN Required",
+            "Enter Master Reset PIN to confirm:",
+            QLineEdit.EchoMode.Password,
+        )
+        if not ok:
+            return
+        if not self.svc.verify_pin(pin):
+            QMessageBox.warning(self, "Invalid PIN", "Incorrect PIN. Master Reset cancelled.")
+            return
+
+        if self.backup_chk.isChecked():
+            path, _ = QFileDialog.getSaveFileName(self, "Save Pre-Reset Backup", "recordonce_pre_reset.zip", "ZIP (*.zip)")
+            if path:
+                BackupService().export_backup(Path(path))
+
+        summary = self.svc.reset(selected, pin)
+        details = "\n".join(f"- {k}: {v} item(s) cleared" for k, v in summary.items())
+        QMessageBox.information(self, "Master Reset Complete", f"Reset completed:\n{details}")
+        self.accept()
+
+
 class SettingsScreen(QWidget):
     """Configure Ollama server, models, execution bounds, and theme."""
 
@@ -41,10 +134,14 @@ class SettingsScreen(QWidget):
         settings: AppSettings,
         on_theme_change: Callable[[str], None],
         parent: QWidget | None = None,
+        db: DatabaseManager | None = None,
+        on_master_reset: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(parent)
         self.settings = settings
         self.on_theme_change = on_theme_change
+        self.db = db
+        self.on_master_reset = on_master_reset
 
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 18, 24, 18)
@@ -157,6 +254,10 @@ class SettingsScreen(QWidget):
         restore_btn.setObjectName("SecondaryButton")
         restore_btn.clicked.connect(self._restore)
 
+        reset_btn = QPushButton(" Master Reset...")
+        reset_btn.setObjectName("DangerButton")
+        reset_btn.clicked.connect(self._master_reset)
+
         save_btn = QPushButton(" Apply Settings")
         save_btn.setObjectName("PrimaryButton")
         save_btn.setIcon(svg_icon("check_circle", "#ffffff", 15))
@@ -166,6 +267,7 @@ class SettingsScreen(QWidget):
         btn_row.addWidget(self.conn_pill)
         btn_row.addWidget(backup_btn)
         btn_row.addWidget(restore_btn)
+        btn_row.addWidget(reset_btn)
         btn_row.addStretch()
         btn_row.addWidget(save_btn)
         card_lay.addLayout(btn_row)
@@ -196,6 +298,12 @@ class SettingsScreen(QWidget):
         if path:
             restored = BackupService().restore_backup(Path(path))
             QMessageBox.information(self, "Restored", f"Restored {len(restored)} file(s). Restart app to reload DB.")
+
+    def _master_reset(self) -> None:
+        db = self.db or DatabaseManager()
+        dlg = MasterResetDialog(db, self)
+        if dlg.exec() and self.on_master_reset:
+            self.on_master_reset()
 
     def _test_connection(self) -> None:
         self._apply()

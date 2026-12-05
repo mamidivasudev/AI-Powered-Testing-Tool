@@ -107,7 +107,12 @@ class MainWindow(QMainWindow):
         self.history = HistoryScreen(db=self.db)
         self.reports = ReportsScreen()
         self.safety = SafetyScreen(self.settings)
-        self.settings_screen = SettingsScreen(self.settings, on_theme_change=self.apply_theme)
+        self.settings_screen = SettingsScreen(
+            self.settings,
+            on_theme_change=self.apply_theme,
+            db=self.db,
+            on_master_reset=self._on_master_reset,
+        )
 
         screens = [
             ("Dashboard", "dashboard", self.dashboard),
@@ -172,6 +177,17 @@ class MainWindow(QMainWindow):
         self.dashboard.refresh_data()
 
     def _on_run_finished(self) -> None:
+        self.dashboard.refresh_data()
+        self.history.refresh_data()
+        self.reports.refresh()
+
+    def _on_master_reset(self) -> None:
+        self.projects.reload()
+        self.ai_testing.reload_projects()
+        self.ai_testing.reload_credentials()
+        self.test_cases.refresh()
+        self.test_suites.refresh()
+        self.test_data.refresh()
         self.dashboard.refresh_data()
         self.history.refresh_data()
         self.reports.refresh()
