@@ -62,6 +62,7 @@ class BrowserEngine:
         ctx_kwargs: dict[str, Any] = {
             "service_workers": "block",
             "accept_downloads": False,
+            "viewport": {"width": self.config.viewport_width, "height": self.config.viewport_height},
         }
         if self._storage_state_path and self._storage_state_path.exists():
             ctx_kwargs["storage_state"] = str(self._storage_state_path)

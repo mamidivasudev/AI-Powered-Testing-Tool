@@ -71,6 +71,8 @@ class ExecutionConfig(BaseModel):
         default_factory=lambda: os.getenv("RECORDONCE_HEADLESS", "false").lower() == "true"
     )
     browser_type: str = "chromium"
+    viewport_width: int = 1280
+    viewport_height: int = 720
     max_actions: int = Field(
         default_factory=lambda: int(os.getenv("RECORDONCE_MAX_ACTIONS", "20"))
     )
