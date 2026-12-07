@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -139,14 +140,26 @@ class SettingsScreen(QWidget):
         parent: QWidget | None = None,
         db: DatabaseManager | None = None,
         on_master_reset: Callable[[], None] | None = None,
+        nav_labels: list[str] | None = None,
+        hidden_nav_tabs: set[str] | None = None,
+        on_nav_visibility_change: Callable[[str, bool], None] | None = None,
     ) -> None:
         super().__init__(parent)
         self.settings = settings
         self.on_theme_change = on_theme_change
         self.db = db
         self.on_master_reset = on_master_reset
+        self.on_nav_visibility_change = on_nav_visibility_change
 
-        root = QVBoxLayout(self)
+        outer_lay = QVBoxLayout(self)
+        outer_lay.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        container = QWidget()
+        scroll.setWidget(container)
+        outer_lay.addWidget(scroll)
+
+        root = QVBoxLayout(container)
         root.setContentsMargins(24, 18, 24, 18)
         root.setSpacing(14)
 
@@ -290,6 +303,44 @@ class SettingsScreen(QWidget):
         card_lay.addLayout(btn_row)
 
         root.addWidget(card)
+
+        # Sidebar Menus visibility toggles (UI-only hide/show; keeps all features active)
+        self._nav_checks: dict[str, QCheckBox] = {}
+        labels = nav_labels or [
+            "Dashboard",
+            "AI Test Assistant",
+            "Projects",
+            "Test Cases",
+            "Test Suites",
+            "Test Data",
+            "History",
+            "Reports",
+            "Safety",
+        ]
+        hidden = hidden_nav_tabs or set()
+        menu_card, menu_lay = make_card("Sidebar Menus (Show / Hide UI Tabs)", icon_name="list")
+        menu_grid = QGridLayout()
+        menu_grid.setHorizontalSpacing(24)
+        menu_grid.setVerticalSpacing(8)
+        for i, lbl in enumerate(labels):
+            chk = QCheckBox(lbl)
+            chk.setChecked(lbl not in hidden)
+            chk.toggled.connect(
+                lambda checked, name=lbl: (
+                    self.on_nav_visibility_change(name, checked)
+                    if self.on_nav_visibility_change is not None
+                    else None
+                )
+            )
+            self._nav_checks[lbl] = chk
+            menu_grid.addWidget(chk, i // 3, i % 3)
+        settings_chk = QCheckBox("Settings (always visible)")
+        settings_chk.setChecked(True)
+        settings_chk.setEnabled(False)
+        menu_grid.addWidget(settings_chk, len(labels) // 3, len(labels) % 3)
+        menu_lay.addLayout(menu_grid)
+        root.addWidget(menu_card)
+
         root.addStretch()
 
     def _apply(self) -> None:

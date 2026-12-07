@@ -143,7 +143,7 @@ class AITestingScreen(QWidget):
 
         root.addLayout(
             make_page_header(
-                "AI Testing Assistant",
+                "AI Assistant",
                 "Autonomous, recorded, and hybrid web test execution",
                 "robot",
                 right_widgets=[discover_btn, explore_btn, preset_btn, demo_btn],

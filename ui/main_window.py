@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 
 from PySide6.QtCore import QSize, Qt
@@ -18,7 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from config.settings import AppSettings
+from config.settings import AppSettings, STORAGE_DIR
 from database.repositories.db import DatabaseManager
 from services.projects.store import ProjectStore
 from ui.components.widgets import SidebarWidget
@@ -107,16 +108,32 @@ class MainWindow(QMainWindow):
         self.history = HistoryScreen(db=self.db)
         self.reports = ReportsScreen()
         self.safety = SafetyScreen(self.settings)
+        self._ui_prefs_path = STORAGE_DIR / "ui_prefs.json"
+        hidden_tabs = self._load_hidden_nav_tabs()
+        nav_labels = [
+            "Dashboard",
+            "AI Test Assistant",
+            "Projects",
+            "Test Cases",
+            "Test Suites",
+            "Test Data",
+            "History",
+            "Reports",
+            "Safety",
+        ]
         self.settings_screen = SettingsScreen(
             self.settings,
             on_theme_change=self.apply_theme,
             db=self.db,
             on_master_reset=self._on_master_reset,
+            nav_labels=nav_labels,
+            hidden_nav_tabs=hidden_tabs,
+            on_nav_visibility_change=self.set_nav_visibility,
         )
 
         screens = [
             ("Dashboard", "dashboard", self.dashboard),
-            ("AI Testing", "ai_testing", self.ai_testing),
+            ("AI Test Assistant", "ai_testing", self.ai_testing),
             ("Projects", "projects", self.projects),
             ("Test Cases", "test_cases", self.test_cases),
             ("Test Suites", "test_suites", self.test_suites),
@@ -128,15 +145,18 @@ class MainWindow(QMainWindow):
         ]
 
         self._nav_buttons: list[tuple[QPushButton, str]] = []
+        self._nav_label_map: dict[str, QPushButton] = {}
         for idx, (label, icon_key, widget) in enumerate(screens):
             self.stack.addWidget(widget)
             btn = QPushButton(f"  {label}")
             btn.setObjectName("NavButton")
             btn.setIcon(svg_icon(icon_key, "#94a3b8", 17))
             btn.setIconSize(QSize(17, 17))
+            btn.setVisible(label == "Settings" or label not in hidden_tabs)
             btn.clicked.connect(lambda _=False, i=idx: self.switch_to(i))
             side_lay.addWidget(btn)
             self._nav_buttons.append((btn, icon_key))
+            self._nav_label_map[label] = btn
 
         side_lay.addStretch()
         outer.addWidget(sidebar)
@@ -180,6 +200,35 @@ class MainWindow(QMainWindow):
         self.dashboard.refresh_data()
         self.history.refresh_data()
         self.reports.refresh()
+
+    def _load_hidden_nav_tabs(self) -> set[str]:
+        try:
+            if self._ui_prefs_path.exists():
+                data = json.loads(self._ui_prefs_path.read_text(encoding="utf-8"))
+                return {str(x) for x in data.get("hidden_nav_tabs", [])}
+        except Exception:  # noqa: BLE001
+            pass
+        return set()
+
+    def set_nav_visibility(self, label: str, visible: bool) -> None:
+        if label == "Settings":
+            return
+        btn = self._nav_label_map.get(label)
+        if btn is not None:
+            btn.setVisible(visible)
+        hidden = self._load_hidden_nav_tabs()
+        if visible:
+            hidden.discard(label)
+        else:
+            hidden.add(label)
+        try:
+            self._ui_prefs_path.parent.mkdir(parents=True, exist_ok=True)
+            self._ui_prefs_path.write_text(
+                json.dumps({"hidden_nav_tabs": sorted(hidden)}, indent=2),
+                encoding="utf-8",
+            )
+        except Exception:  # noqa: BLE001
+            pass
 
     def _on_master_reset(self) -> None:
         self.projects.reload()
