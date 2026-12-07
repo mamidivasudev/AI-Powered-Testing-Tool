@@ -90,6 +90,43 @@ def test_orchestrator_pause_resume_and_live_events() -> None:
         server.stop()
 
 
+def test_saved_recordings_dropdown_loads_and_selects_recording(tmp_path: Path) -> None:
+    from core.models import RecordedStep, Recording
+    from database.repositories.db import DatabaseManager
+    from services.recordings.service import RecordingService
+    from services.test_cases.service import TestCaseService
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    _ = QApplication.instance() or QApplication([])
+    db = DatabaseManager(tmp_path / "test_saved.db")
+    tc = TestCaseService(db).create(
+        name="My Login Flow",
+        instruction="Log into demo",
+        expected_results="Dashboard",
+        url="https://example.com/login",
+    )
+    rec = Recording(
+        base_url="https://example.com/login",
+        steps=[RecordedStep(index=1, action="click", value="")],
+    )
+    RecordingService(db).save(tc.id, rec, make_active=True)
+
+    win = MainWindow()
+    try:
+        screen = win.ai_testing
+        screen.db = db
+        screen._refresh_saved_recordings()
+        idx = screen.saved_rec_combo.findData(tc.id)
+        assert idx > 0
+        screen.saved_rec_combo.setCurrentIndex(idx)
+        assert screen._active_test_case_id == tc.id
+        assert screen._active_recording is not None
+        assert screen.url_input.text() == "https://example.com/login"
+        assert screen.expected_input.text() == "Dashboard"
+    finally:
+        win.close()
+
+
 def test_ensure_host_allowed_prompts_and_adds_host(tmp_path: Path, monkeypatch: Any) -> None:
     from PySide6.QtWidgets import QMessageBox
 

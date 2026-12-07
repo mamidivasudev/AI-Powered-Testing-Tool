@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -237,21 +238,28 @@ class AITestingScreen(QWidget):
         self.mode_combo.addItem("Auto (Replay if recorded)", "auto")
         self.mode_combo.addItem("AI only", "ai")
         self.mode_combo.addItem("Replay only", "replay")
+        self.mode_combo.currentIndexChanged.connect(lambda _idx: self._refresh_rec_badge())
         self.save_rec_chk = QCheckBox("Save as recording after PASS")
         self.save_rec_chk.setChecked(True)
         self.record_btn = QPushButton(" Record manually")
         self.record_btn.setObjectName("OutlinePurpleButton")
         self.record_btn.setIcon(svg_icon("record", "#f43f5e", 15))
         self.record_btn.clicked.connect(self._start_manual_record)
+        self.saved_rec_combo = QComboBox()
+        self.saved_rec_combo.setMinimumWidth(190)
+        self.saved_rec_combo.currentIndexChanged.connect(self._on_saved_recording_selected)
         self.rec_badge = QLabel("Recording: none")
         self.rec_badge.setObjectName("CardLabel")
         rr_row.addWidget(QLabel("Mode:"))
         rr_row.addWidget(self.mode_combo)
         rr_row.addWidget(self.save_rec_chk)
         rr_row.addWidget(self.record_btn)
-        rr_row.addWidget(self.rec_badge, stretch=1)
+        rr_row.addWidget(QLabel("Saved:"))
+        rr_row.addWidget(self.saved_rec_combo, stretch=1)
+        rr_row.addWidget(self.rec_badge)
         cfg_lay.addLayout(rr_row)
         root.addWidget(cfg_card)
+        self._refresh_saved_recordings()
 
         # Action buttons (Start AI Testing + Generate Plan + Pause + Stop)
         btn_row = QHBoxLayout()
@@ -516,7 +524,9 @@ class AITestingScreen(QWidget):
                 demo_host = url.split("//", 1)[-1].split("/", 1)[0]
                 hosts.append(demo_host)
             run_settings.execution.allowed_hosts = list(dict.fromkeys(hosts))
-            run_settings.execution.allowed_asset_hosts = list(env.allowed_asset_hosts)
+            run_settings.execution.allowed_asset_hosts = list(
+                dict.fromkeys([*self.settings.execution.allowed_asset_hosts, *env.allowed_asset_hosts])
+            )
             run_settings.execution.allow_destructive = env.allow_destructive and not env.read_only
             run_settings.execution.read_only = env.read_only
             # An environment that requires approval cannot be relaxed by unticking the box.
@@ -770,6 +780,41 @@ class AITestingScreen(QWidget):
         self._intervention_result = dlg.outcome
         self._intervention_lock.set()
 
+    def _refresh_saved_recordings(self, select_tc_id: int | None = None) -> None:
+        self.saved_rec_combo.blockSignals(True)
+        try:
+            self.saved_rec_combo.clear()
+            self.saved_rec_combo.addItem("(none — new)", None)
+            if self.db is not None:
+                rec_svc = RecordingService(self.db)
+                for tc in TestCaseService(self.db).list_all():
+                    rec = rec_svc.get_active(tc.id)
+                    if rec is not None:
+                        self.saved_rec_combo.addItem(
+                            f"{tc.name} (v{rec.version}, {len(rec.steps)} steps)",
+                            tc.id,
+                        )
+            target_id = select_tc_id if select_tc_id is not None else self._active_test_case_id
+            if target_id is not None:
+                idx = self.saved_rec_combo.findData(target_id)
+                if idx >= 0:
+                    self.saved_rec_combo.setCurrentIndex(idx)
+        finally:
+            self.saved_rec_combo.blockSignals(False)
+
+    def _on_saved_recording_selected(self, index: int) -> None:
+        tc_id = self.saved_rec_combo.itemData(index)
+        if tc_id is None:
+            self._active_test_case_id = None
+            self._active_recording = None
+            self._refresh_rec_badge()
+            return
+        if self.db is None:
+            return
+        tc = TestCaseService(self.db).get(int(tc_id))
+        if tc is not None:
+            self.load_test_case(tc.id, tc.url, tc.instruction, tc.expected_results)
+
     def load_test_case(self, test_case_id: int | None, url: str, instruction: str, expected: str) -> None:
         self._active_test_case_id = test_case_id
         self._active_recording = (
@@ -783,8 +828,12 @@ class AITestingScreen(QWidget):
         self.objective_input.setPlainText(instruction)
         self.expected_input.setText(expected)
         self._refresh_rec_badge()
+        self._refresh_saved_recordings(select_tc_id=test_case_id)
 
     def _refresh_rec_badge(self) -> None:
+        if hasattr(self, "start_btn"):
+            use_rec = self._active_recording is not None and self.mode_combo.currentData() != "ai"
+            self.start_btn.setText(" Run Selected Recording" if use_rec else " Start AI Testing")
         if self._active_recording is None:
             self.rec_badge.setText("Recording: none")
             return
@@ -812,7 +861,9 @@ class AITestingScreen(QWidget):
             if self._demo_server is not None and url.startswith(self._demo_server.base_url):
                 hosts.append(url.split("//", 1)[-1].split("/", 1)[0])
             run_settings.execution.allowed_hosts = list(dict.fromkeys(hosts))
-            run_settings.execution.allowed_asset_hosts = list(env.allowed_asset_hosts)
+            run_settings.execution.allowed_asset_hosts = list(
+                dict.fromkeys([*self.settings.execution.allowed_asset_hosts, *env.allowed_asset_hosts])
+            )
             run_settings.execution.read_only = env.read_only
 
         expected = [e.strip() for e in self.expected_input.text().split("|") if e.strip()]
@@ -940,19 +991,34 @@ class AITestingScreen(QWidget):
             if not review.exec():
                 return
             rec = review.rec
-            tc_id = self._active_test_case_id
-            if tc_id is None:
-                tc = TestCaseService(self.db).create(
-                    name=f"Manual {url[:40]}",
+            tc_svc = TestCaseService(self.db)
+            existing_tc = tc_svc.get(self._active_test_case_id) if self._active_test_case_id is not None else None
+            default_name = existing_tc.name if existing_tc is not None else f"Manual {url[:40]}"
+            rec_name, ok = QInputDialog.getText(
+                self,
+                "Save Recording",
+                "Enter a name for this recording:",
+                text=default_name,
+            )
+            if not ok:
+                return
+            rec_name = rec_name.strip() or default_name
+            if existing_tc is not None and rec_name == existing_tc.name:
+                tc_id = existing_tc.id
+            else:
+                tc = tc_svc.create(
+                    name=rec_name,
                     instruction=self.objective_input.toPlainText().strip() or f"Manual recording on {url}",
                     expected_results="|".join(expected),
                     url=url,
+                    project_name=self.project_combo.currentText() or "Hospital Management",
                 )
                 tc_id = tc.id
                 self._active_test_case_id = tc_id
             saved = rec_svc.save(tc_id, rec, make_active=True)
             self._active_recording = saved
             self._refresh_rec_badge()
+            self._refresh_saved_recordings(select_tc_id=tc_id)
         if recorder.blocked_navigations:
             QMessageBox.information(
                 self,
@@ -970,6 +1036,7 @@ class AITestingScreen(QWidget):
         self.duration_val.setText(f"{report.duration_seconds}s")
         self.live_status_lbl.setText(f"[{report.mode.upper()}] {report.status.value}: {report.summary}")
         self._refresh_rec_badge()
+        self._refresh_saved_recordings(select_tc_id=self._active_test_case_id)
         if report.screenshots:
             self._update_screenshot(report.screenshots[-1])
         if self.on_run_finished:
