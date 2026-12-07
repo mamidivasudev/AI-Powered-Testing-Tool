@@ -103,7 +103,7 @@ class ExecutionConfig(BaseModel):
     record_trace: bool = True
     max_consecutive_failures: int = 5
     # Record & Replay settings
-    replay_step_timeout_sec: float = 8.0
+    replay_step_timeout_sec: float = 15.0
     allow_ai_fallback: bool = True
     heal_min_confidence: float = 0.8
     healing_policy: str = "auto_low_risk"  # disabled | suggest_only | require_approval | auto_low_risk
