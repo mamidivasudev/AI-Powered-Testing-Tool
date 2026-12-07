@@ -255,7 +255,7 @@ class BrowserEngine:
         loc.wait_for(state="visible", timeout=self.config.action_timeout_ms)
         if not loc.is_enabled():
             raise ValueError(f"Element is disabled: {locator_str}")
-        loc.click(timeout=self.config.action_timeout_ms)
+        loc.click(timeout=max(self.config.action_timeout_ms, self.config.navigation_timeout_ms))
         self.page.wait_for_load_state("domcontentloaded", timeout=self.config.navigation_timeout_ms)
         try:
             self.page.wait_for_load_state("networkidle", timeout=4000)

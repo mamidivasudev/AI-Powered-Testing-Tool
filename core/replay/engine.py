@@ -655,6 +655,8 @@ class ReplayEngine:
                         "url": browser.page.url,
                     }
                 )
+                if self.settings.execution.replay_step_delay_sec > 0 and not stop_event.is_set():
+                    stop_event.wait(self.settings.execution.replay_step_delay_sec)
 
             # Evaluate deterministic assertions after replay completes
             post_obs = self.observer.observe(browser.active_target, browser.console_errors, browser.failed_requests)
