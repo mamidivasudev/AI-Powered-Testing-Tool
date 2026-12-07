@@ -104,11 +104,13 @@ class ExecutionConfig(BaseModel):
     max_consecutive_failures: int = 5
     # Record & Replay settings
     replay_step_timeout_sec: float = 15.0
+    replay_step_delay_sec: float = Field(
+        default_factory=lambda: float(os.getenv("RECORDONCE_REPLAY_STEP_DELAY_SEC", "1.5"))
+    )
     allow_ai_fallback: bool = True
     heal_min_confidence: float = 0.8
     healing_policy: str = "auto_low_risk"  # disabled | suggest_only | require_approval | auto_low_risk
     auto_save_recording_on_pass: bool = True
-    require_reset_pin: bool = False
     require_reset_pin: bool = False
 
 

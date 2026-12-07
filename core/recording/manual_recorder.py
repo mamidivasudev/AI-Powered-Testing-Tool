@@ -122,7 +122,18 @@ _RECORDER_INIT_SCRIPT = """
     if (tag === 'select') {
       emit('select_option', el, el.value || '');
     } else if (tag === 'input' && (t === 'checkbox' || t === 'radio')) {
-      emit(el.checked ? 'check' : 'uncheck', el, '');
+      const cs = window.getComputedStyle(el);
+      const rect = el.getBoundingClientRect();
+      const visible = (
+        cs.display !== 'none' &&
+        cs.visibility !== 'hidden' &&
+        parseFloat(cs.opacity || '1') > 0 &&
+        rect.width > 1 &&
+        rect.height > 1
+      );
+      if (visible) {
+        emit(el.checked ? 'check' : 'uncheck', el, '');
+      }
     }
   }, true);
 

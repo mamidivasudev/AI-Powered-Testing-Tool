@@ -496,6 +496,7 @@ class ReplayEngine:
             needs_update = False
             resolved_challenges: set[str] = set()
             runtime_vars: dict[str, str] = {}
+            prev_step: RecordedStep | None = None
 
             for step in recording.steps:
                 if not step.enabled:
@@ -591,6 +592,21 @@ class ReplayEngine:
                             url=browser.page.url,
                         )
                     )
+                    continue
+
+                # Skip duplicate check/uncheck on hidden <input> immediately after clicking its <label> toggle
+                if (
+                    step.action in ("check", "uncheck")
+                    and prev_step is not None
+                    and prev_step.action == "click"
+                    and prev_step.element_fingerprint.get("tag") == "label"
+                    and any(
+                        c.value.startswith(p.value)
+                        for p in prev_step.locators
+                        for c in step.locators
+                    )
+                ):
+                    prev_step = step
                     continue
 
                 # Element-targeted step
@@ -784,6 +800,9 @@ class ReplayEngine:
                         "url": browser.page.url,
                     }
                 )
+                if self.settings.execution.replay_step_delay_sec > 0 and not stop_event.is_set():
+                    stop_event.wait(self.settings.execution.replay_step_delay_sec)
+                prev_step = step
 
                 # Step-level deterministic assertions bound to this step
                 bound_goals = [

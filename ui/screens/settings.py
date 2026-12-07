@@ -190,6 +190,15 @@ class SettingsScreen(QWidget):
         self.max_actions_spin.setRange(1, 100)
         self.max_actions_spin.setValue(self.settings.execution.max_actions)
 
+        self.replay_delay_spin = QDoubleSpinBox()
+        self.replay_delay_spin.setRange(0.0, 10.0)
+        self.replay_delay_spin.setSingleStep(0.5)
+        self.replay_delay_spin.setDecimals(1)
+        self.replay_delay_spin.setValue(self.settings.execution.replay_step_delay_sec)
+        self.replay_delay_spin.valueChanged.connect(
+            lambda v: setattr(self.settings.execution, "replay_step_delay_sec", float(v))
+        )
+
         self.vision_chk = QCheckBox("Enable Vision Analysis (qwen2.5vl:7b)")
         self.vision_chk.setChecked(self.settings.ollama.enable_vision)
 
@@ -217,6 +226,7 @@ class SettingsScreen(QWidget):
             ("test_suites", "Context Limit", self.ctx_spin, None),
             ("clock", "Request Timeout (s)", self.timeout_spin, None),
             ("ai_testing", "Max AI Actions", self.max_actions_spin, None),
+            ("clock", "Replay Step Delay (s)", self.replay_delay_spin, None),
             ("eye", "Vision", self.vision_chk, None),
             ("globe", "Browser Engine", make_icon_input(self.browser_combo, "globe"), None),
             ("palette", "Theme", make_icon_input(self.theme_combo, "palette"), None),
@@ -291,6 +301,7 @@ class SettingsScreen(QWidget):
         self.settings.ollama.request_timeout_sec = float(self.timeout_spin.value())
         self.settings.ollama.enable_vision = self.vision_chk.isChecked()
         self.settings.execution.max_actions = self.max_actions_spin.value()
+        self.settings.execution.replay_step_delay_sec = float(self.replay_delay_spin.value())
         self.settings.execution.browser_type = self.browser_combo.currentText()
         self.settings.execution.require_reset_pin = self.reset_pin_chk.isChecked()
         QMessageBox.information(self, "Settings Applied", "Settings updated for upcoming test runs.")
