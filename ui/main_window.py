@@ -43,7 +43,7 @@ class MainWindow(QMainWindow):
         self.db = DatabaseManager()
         self.project_store = ProjectStore()
 
-        self.setWindowTitle("RecordOnce AI — Autonomous Web Testing Platform")
+        self.setWindowTitle("AI Test Assistant — Autonomous Web Testing Platform")
         self.resize(1320, 840)
 
         root_widget = QWidget()
@@ -82,7 +82,7 @@ class MainWindow(QMainWindow):
 
         brand_text = QVBoxLayout()
         brand_text.setSpacing(0)
-        brand = QLabel("RecordOnce AI")
+        brand = QLabel("AI Test Assistant")
         brand.setObjectName("BrandTitle")
         brand_sub = QLabel("Autonomous Web Testing")
         brand_sub.setObjectName("BrandSubtitle")
