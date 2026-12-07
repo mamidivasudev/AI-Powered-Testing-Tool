@@ -123,6 +123,18 @@ def test_saved_recordings_dropdown_loads_and_selects_recording(tmp_path: Path) -
         assert screen._active_recording is not None
         assert screen.url_input.text() == "https://example.com/login"
         assert screen.expected_input.text() == "Dashboard"
+
+        # Delete selected recording with Yes confirmation
+        from PySide6.QtWidgets import QMessageBox
+
+        orig_q = QMessageBox.question
+        QMessageBox.question = staticmethod(lambda *a, **kw: QMessageBox.StandardButton.Yes)  # type: ignore[assignment]
+        try:
+            screen._delete_selected_recording()
+        finally:
+            QMessageBox.question = orig_q  # type: ignore[assignment]
+        assert screen.saved_rec_combo.findData(tc.id) == -1
+        assert screen._active_recording is None
     finally:
         win.close()
 

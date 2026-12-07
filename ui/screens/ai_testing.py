@@ -196,6 +196,11 @@ class AITestingScreen(QWidget):
         self.pass_input = QLineEdit()
         self.pass_input.setEchoMode(QLineEdit.EchoMode.Password)
         self.pass_input.setPlaceholderText("TEST_PASSWORD")
+        self._pass_eye_act = self.pass_input.addAction(
+            svg_icon("eye", "#94a3b8", 15), QLineEdit.ActionPosition.TrailingPosition
+        )
+        self._pass_eye_act.setToolTip("Show password")
+        self._pass_eye_act.triggered.connect(self._toggle_pass_visibility)
         self.headless_chk = QCheckBox("Headless")
         self.approval_chk = QCheckBox("Approve Sensitive")
         opts_row.addWidget(QLabel("Expected:"))
@@ -248,6 +253,17 @@ class AITestingScreen(QWidget):
         self.saved_rec_combo = QComboBox()
         self.saved_rec_combo.setMinimumWidth(190)
         self.saved_rec_combo.currentIndexChanged.connect(self._on_saved_recording_selected)
+        self.del_rec_btn = QPushButton()
+        self.del_rec_btn.setObjectName("SecondaryButton")
+        self.del_rec_btn.setIcon(svg_icon("trash", "#f43f5e", 15))
+        self.del_rec_btn.setFixedSize(30, 30)
+        self.del_rec_btn.setToolTip("Delete selected saved recording")
+        self.del_rec_btn.clicked.connect(self._delete_selected_recording)
+        self.manage_rec_btn = QPushButton(" Select All / Delete")
+        self.manage_rec_btn.setObjectName("SecondaryButton")
+        self.manage_rec_btn.setIcon(svg_icon("list", "#cbd5e1", 14))
+        self.manage_rec_btn.setToolTip("Select all or multiple saved recordings to delete")
+        self.manage_rec_btn.clicked.connect(self._manage_saved_recordings)
         self.rec_badge = QLabel("Recording: none")
         self.rec_badge.setObjectName("CardLabel")
         rr_row.addWidget(QLabel("Mode:"))
@@ -256,6 +272,8 @@ class AITestingScreen(QWidget):
         rr_row.addWidget(self.record_btn)
         rr_row.addWidget(QLabel("Saved:"))
         rr_row.addWidget(self.saved_rec_combo, stretch=1)
+        rr_row.addWidget(self.del_rec_btn)
+        rr_row.addWidget(self.manage_rec_btn)
         rr_row.addWidget(self.rec_badge)
         cfg_lay.addLayout(rr_row)
         root.addWidget(cfg_card)
@@ -372,6 +390,14 @@ class AITestingScreen(QWidget):
             self.project_combo.addItem(proj.name)
         self.project_combo.blockSignals(False)
         self._on_project_changed(0)
+
+    def _toggle_pass_visibility(self) -> None:
+        showing = self.pass_input.echoMode() == QLineEdit.EchoMode.Password
+        self.pass_input.setEchoMode(
+            QLineEdit.EchoMode.Normal if showing else QLineEdit.EchoMode.Password
+        )
+        self._pass_eye_act.setIcon(svg_icon("eye_off" if showing else "eye", "#94a3b8", 15))
+        self._pass_eye_act.setToolTip("Hide password" if showing else "Show password")
 
     def _on_project_changed(self, idx: int) -> None:
         self.env_combo.blockSignals(True)
@@ -814,6 +840,107 @@ class AITestingScreen(QWidget):
         tc = TestCaseService(self.db).get(int(tc_id))
         if tc is not None:
             self.load_test_case(tc.id, tc.url, tc.instruction, tc.expected_results)
+
+    def _delete_selected_recording(self) -> None:
+        if self.db is None:
+            return
+        tc_id = self.saved_rec_combo.currentData()
+        if tc_id is None:
+            self._manage_saved_recordings()
+            return
+        label = self.saved_rec_combo.currentText()
+        ans = QMessageBox.question(
+            self,
+            "Delete Recording?",
+            f"Delete '{label}'?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        TestCaseService(self.db).delete(int(tc_id))
+        if self._active_test_case_id == int(tc_id):
+            self._active_test_case_id = None
+            self._active_recording = None
+        self._refresh_saved_recordings(select_tc_id=None)
+        self._refresh_rec_badge()
+
+    def _manage_saved_recordings(self) -> None:
+        if self.db is None:
+            return
+        rec_svc = RecordingService(self.db)
+        tc_svc = TestCaseService(self.db)
+        items: list[tuple[int, str]] = []
+        for tc in tc_svc.list_all():
+            rec = rec_svc.get_active(tc.id)
+            if rec is not None:
+                items.append((tc.id, f"{tc.name} (v{rec.version}, {len(rec.steps)} steps)"))
+        if not items:
+            QMessageBox.information(self, "Saved Recordings", "No saved recordings found.")
+            return
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Saved Recordings — Select & Delete")
+        dlg.resize(440, 340)
+        lay = QVBoxLayout(dlg)
+
+        select_all_chk = QCheckBox("Select All")
+        lay.addWidget(select_all_chk)
+
+        list_w = QListWidget()
+        for tc_id, label in items:
+            item = QListWidgetItem(label)
+            item.setData(Qt.ItemDataRole.UserRole, tc_id)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Unchecked)
+            list_w.addItem(item)
+        lay.addWidget(list_w, stretch=1)
+
+        def _toggle_all(checked: bool) -> None:
+            state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+            for i in range(list_w.count()):
+                list_w.item(i).setCheckState(state)
+
+        select_all_chk.toggled.connect(_toggle_all)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        del_btn = QPushButton("Delete Selected")
+        del_btn.setObjectName("DangerButton")
+        close_btn = QPushButton("Close")
+        close_btn.setObjectName("SecondaryButton")
+        btn_row.addWidget(del_btn)
+        btn_row.addWidget(close_btn)
+        lay.addLayout(btn_row)
+
+        def _delete_checked() -> None:
+            ids = [
+                int(list_w.item(i).data(Qt.ItemDataRole.UserRole))
+                for i in range(list_w.count())
+                if list_w.item(i).checkState() == Qt.CheckState.Checked
+            ]
+            if not ids:
+                QMessageBox.information(dlg, "No Selection", "Select at least one recording to delete.")
+                return
+            ans = QMessageBox.question(
+                dlg,
+                "Delete Recordings?",
+                f"Delete {len(ids)} selected recording(s)?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                return
+            for tc_id in ids:
+                tc_svc.delete(tc_id)
+                if self._active_test_case_id == tc_id:
+                    self._active_test_case_id = None
+                    self._active_recording = None
+            self._refresh_saved_recordings(select_tc_id=self._active_test_case_id)
+            self._refresh_rec_badge()
+            dlg.accept()
+
+        del_btn.clicked.connect(_delete_checked)
+        close_btn.clicked.connect(dlg.reject)
+        dlg.exec()
 
     def load_test_case(self, test_case_id: int | None, url: str, instruction: str, expected: str) -> None:
         self._active_test_case_id = test_case_id
