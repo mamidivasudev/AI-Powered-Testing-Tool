@@ -114,7 +114,11 @@ _RECORDER_INIT_SCRIPT = """
     const tag = el.tagName ? el.tagName.toLowerCase() : '';
     const t = (el.getAttribute && (el.getAttribute('type') || '')).toLowerCase();
     if (tag === 'input' && (t === 'checkbox' || t === 'radio')) {
-      if (!el.closest('label') && !isElVisible(el)) {
+      if (isElVisible(el)) {
+        lastCbAt = Date.now();
+        lastCbEl = el;
+        emit('click', el, '');
+      } else if (!el.closest('label')) {
         const host = el.closest('p-checkbox,p-tableheadercheckbox,p-tablerowcheckbox,[role="checkbox"],[role="radio"]') || el.parentElement;
         if (host) {
           const hRect = host.getBoundingClientRect();
@@ -150,9 +154,12 @@ _RECORDER_INIT_SCRIPT = """
     if (tag === 'select') {
       emit('select_option', el, el.value || '');
     } else if (tag === 'input' && (t === 'checkbox' || t === 'radio')) {
+      if (lastCbEl === el && Date.now() - lastCbAt < 400) {
+        return;
+      }
       if (isElVisible(el)) {
         emit(el.checked ? 'check' : 'uncheck', el, '');
-      } else if (!el.closest('label') && !(lastCbEl === el && Date.now() - lastCbAt < 400)) {
+      } else if (!el.closest('label')) {
         const host = el.closest('p-checkbox,p-tableheadercheckbox,p-tablerowcheckbox,[role="checkbox"],[role="radio"]') || el.parentElement;
         if (host) {
           const hRect = host.getBoundingClientRect();
@@ -171,18 +178,30 @@ _RECORDER_INIT_SCRIPT = """
   }, true);
 
   let lastScrollY = window.scrollY || 0;
+  const containerScrollTop = new WeakMap();
   let scrollTimer = null;
-  window.addEventListener('scroll', () => {
+  document.addEventListener('scroll', (ev) => {
+    const target = ev.target;
     if (scrollTimer) clearTimeout(scrollTimer);
     scrollTimer = setTimeout(() => {
-      const curY = window.scrollY || 0;
-      const delta = Math.round(curY - lastScrollY);
-      if (Math.abs(delta) >= 80) {
-        emit('scroll', null, (delta > 0 ? 'down:' : 'up:') + Math.abs(delta));
-        lastScrollY = curY;
+      if (!target || target === document || target === document.documentElement || target === document.body) {
+        const curY = window.scrollY || 0;
+        const delta = Math.round(curY - lastScrollY);
+        if (Math.abs(delta) >= 80) {
+          emit('scroll', null, (delta > 0 ? 'down:' : 'up:') + Math.abs(delta));
+          lastScrollY = curY;
+        }
+      } else if (target.nodeType === 1 && target.scrollHeight > target.clientHeight + 20) {
+        const prevTop = containerScrollTop.get(target) || 0;
+        const curTop = target.scrollTop || 0;
+        const delta = Math.round(curTop - prevTop);
+        if (Math.abs(delta) >= 80) {
+          emit('scroll', target, (delta > 0 ? 'down:' : 'up:') + Math.abs(delta));
+          containerScrollTop.set(target, curTop);
+        }
       }
     }, 300);
-  }, { passive: true });
+  }, true);
 })();
 """
 

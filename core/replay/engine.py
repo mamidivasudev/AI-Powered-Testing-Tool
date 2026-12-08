@@ -330,6 +330,14 @@ class ReplayEngine:
                     amount = int(a.strip())
             elif rendered_val.strip().isdigit():
                 amount = int(rendered_val.strip())
+            if locator_str:
+                try:
+                    signed = amount if direction == "down" else -amount
+                    loc = browser.active_target.locator(locator_str).first
+                    loc.evaluate("(el, d) => { el.scrollTop = (el.scrollTop || 0) + d; }", signed)
+                    return
+                except Exception:  # noqa: BLE001
+                    pass
             browser.scroll(direction, amount)
         elif action == "scroll":
             browser.scroll(direction=rendered_val or "down")
@@ -596,7 +604,7 @@ class ReplayEngine:
                             return build_report(ExecutionStatus.BLOCKED, key_dec.reason)
                     self._execute_browser_action(
                         step.action,
-                        None,
+                        step.locators[0].value if (step.action == "scroll" and step.locators) else None,
                         rendered_val,
                         browser,
                         runtime_vars=runtime_vars,
