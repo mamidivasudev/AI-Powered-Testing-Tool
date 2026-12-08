@@ -251,11 +251,70 @@ class BrowserEngine:
         self.page.reload(timeout=self.config.navigation_timeout_ms, wait_until="domcontentloaded")
         return self.page.url
 
+    def _highlight_element(self, loc, label: str = "") -> None:  # type: ignore[no-untyped-def]
+        """Show a brief purple outline + touch ripple on the target element in headed mode."""
+        if self.config.headless:
+            return
+        try:
+            loc.scroll_into_view_if_needed(timeout=1500)
+            loc.evaluate(
+                """(el, label) => {
+                  try {
+                    const prevOutline = el.style.outline;
+                    const prevOffset = el.style.outlineOffset;
+                    const prevBoxShadow = el.style.boxShadow;
+                    el.style.outline = '3px solid #7c3aed';
+                    el.style.outlineOffset = '2px';
+                    el.style.boxShadow = '0 0 0 6px rgba(124, 58, 237, 0.35)';
+                    const rect = el.getBoundingClientRect();
+                    const dot = document.createElement('div');
+                    dot.setAttribute('data-recordonce-touch', 'true');
+                    dot.style.cssText = [
+                      'position:fixed',
+                      `left:${rect.left + rect.width / 2 - 14}px`,
+                      `top:${rect.top + rect.height / 2 - 14}px`,
+                      'width:28px',
+                      'height:28px',
+                      'border-radius:50%',
+                      'background:rgba(124,58,237,0.35)',
+                      'border:2px solid #a855f7',
+                      'pointer-events:none',
+                      'z-index:2147483647',
+                      'transition:transform 0.45s ease-out, opacity 0.45s ease-out',
+                    ].join(';');
+                    if (label) {
+                      const tag = document.createElement('span');
+                      tag.textContent = label;
+                      tag.style.cssText = 'position:absolute;left:32px;top:2px;background:#1e1b4b;color:#fff;font:600 11px/1.2 sans-serif;padding:3px 7px;border-radius:6px;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,0.4);';
+                      dot.appendChild(tag);
+                    }
+                    document.body.appendChild(dot);
+                    requestAnimationFrame(() => {
+                      dot.style.transform = 'scale(1.9)';
+                      dot.style.opacity = '0';
+                    });
+                    setTimeout(() => {
+                      try {
+                        el.style.outline = prevOutline;
+                        el.style.outlineOffset = prevOffset;
+                        el.style.boxShadow = prevBoxShadow;
+                        dot.remove();
+                      } catch (_) {}
+                    }, 550);
+                  } catch (_) {}
+                }""",
+                label,
+            )
+            self.page.wait_for_timeout(180)
+        except Exception:  # noqa: BLE001
+            pass
+
     def click(self, locator_str: str) -> None:
         loc = self.resolve_unique(locator_str)
         loc.wait_for(state="visible", timeout=self.config.action_timeout_ms)
         if not loc.is_enabled():
             raise ValueError(f"Element is disabled: {locator_str}")
+        self._highlight_element(loc, "Click")
         loc.click(timeout=max(self.config.action_timeout_ms, self.config.navigation_timeout_ms))
         self.page.wait_for_load_state("domcontentloaded", timeout=self.config.navigation_timeout_ms)
         try:
@@ -268,6 +327,7 @@ class BrowserEngine:
         loc.wait_for(state="visible", timeout=self.config.action_timeout_ms)
         if not loc.is_enabled():
             raise ValueError(f"Element is disabled: {locator_str}")
+        self._highlight_element(loc, "Fill")
         loc.fill(value, timeout=self.config.action_timeout_ms)
 
     def clear_input(self, locator_str: str) -> None:
@@ -276,14 +336,17 @@ class BrowserEngine:
     def select_option(self, locator_str: str, value: str) -> None:
         loc = self.resolve_unique(locator_str)
         loc.wait_for(state="visible", timeout=self.config.action_timeout_ms)
+        self._highlight_element(loc, "Select")
         loc.select_option(value, timeout=self.config.action_timeout_ms)
 
     def check(self, locator_str: str) -> None:
         loc = self.resolve_unique(locator_str)
+        self._highlight_element(loc, "Check")
         loc.check(timeout=self.config.action_timeout_ms)
 
     def uncheck(self, locator_str: str) -> None:
         loc = self.resolve_unique(locator_str)
+        self._highlight_element(loc, "Uncheck")
         loc.uncheck(timeout=self.config.action_timeout_ms)
 
     def press_key(self, key: str) -> None:
@@ -295,16 +358,19 @@ class BrowserEngine:
 
     def hover(self, locator_str: str) -> None:
         loc = self.resolve_unique(locator_str)
+        self._highlight_element(loc, "Hover")
         loc.hover(timeout=self.config.action_timeout_ms)
 
     def double_click(self, locator_str: str) -> None:
         loc = self.resolve_unique(locator_str)
         loc.wait_for(state="visible", timeout=self.config.action_timeout_ms)
+        self._highlight_element(loc, "Double Click")
         loc.dblclick(timeout=self.config.action_timeout_ms)
 
     def right_click(self, locator_str: str) -> None:
         loc = self.resolve_unique(locator_str)
         loc.wait_for(state="visible", timeout=self.config.action_timeout_ms)
+        self._highlight_element(loc, "Right Click")
         loc.click(button="right", timeout=self.config.action_timeout_ms)
 
     def wait_for_url(self, pattern: str, timeout_ms: int | None = None) -> None:

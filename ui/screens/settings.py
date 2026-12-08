@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -130,6 +130,16 @@ class MasterResetDialog(QDialog):
         self.accept()
 
 
+class _NoWheelFilter(QObject):
+    """Ignore mouse-wheel events on inputs inside a scroll area so scrolling doesn't change values."""
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.Wheel:
+            event.ignore()
+            return True
+        return super().eventFilter(obj, event)
+
+
 class SettingsScreen(QWidget):
     """Configure Ollama server, models, execution bounds, and theme."""
 
@@ -230,6 +240,21 @@ class SettingsScreen(QWidget):
         refresh_btn.setObjectName("OutlinePurpleButton")
         refresh_btn.setIcon(svg_icon("refresh", "#ddd6fe", 14))
         refresh_btn.clicked.connect(self._refresh_models)
+
+        self._no_wheel = _NoWheelFilter(self)
+        for w in (
+            self.text_model,
+            self.vision_model,
+            self.temp_spin,
+            self.ctx_spin,
+            self.timeout_spin,
+            self.max_actions_spin,
+            self.replay_delay_spin,
+            self.theme_combo,
+            self.browser_combo,
+        ):
+            w.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            w.installEventFilter(self._no_wheel)
 
         rows: list[tuple[str, str, QWidget, QWidget | None]] = [
             ("globe", "Ollama Server URL *", make_icon_input(self.url_input, "globe"), None),

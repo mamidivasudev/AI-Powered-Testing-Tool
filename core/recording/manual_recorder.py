@@ -49,7 +49,7 @@ _RECORDER_INIT_SCRIPT = """
     if (el.closest('[data-recordonce-overlay="true"]')) return null;
     let tag = el.tagName.toLowerCase();
     if (!['a','button','input','select','textarea','label'].includes(tag)) {
-      const clickable = el.closest('a,button,label,[role="button"],[role="link"],[role="switch"]');
+      const clickable = el.closest('a,button,label,[role="button"],[role="link"],[role="switch"],[role="option"],[role="tab"],[role="menuitem"],[role="radio"],[role="checkbox"]');
       if (clickable) { el = clickable; tag = el.tagName.toLowerCase(); }
     }
     const inputType = (el.getAttribute('type') || '').toLowerCase();
@@ -133,6 +133,14 @@ _RECORDER_INIT_SCRIPT = """
       );
       if (visible) {
         emit(el.checked ? 'check' : 'uncheck', el, '');
+      } else if (!el.closest('label')) {
+        const host = el.closest('p-checkbox,p-tableheadercheckbox,p-tablerowcheckbox,[role="checkbox"],[role="radio"]') || el.parentElement;
+        if (host) {
+          const hRect = host.getBoundingClientRect();
+          if (hRect.width > 1 && hRect.height > 1) {
+            emit('click', host, '');
+          }
+        }
       }
     }
   }, true);
@@ -272,5 +280,8 @@ class ManualRecorder:
             return self.builder.finalize(goals=goals, test_case_id=test_case_id)
         finally:
             if self.browser is not None:
-                self.browser.close()
+                try:
+                    self.browser.close()
+                except Exception:  # noqa: BLE001
+                    pass
                 self.browser = None

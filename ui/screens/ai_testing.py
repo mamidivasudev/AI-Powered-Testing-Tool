@@ -1048,9 +1048,14 @@ class AITestingScreen(QWidget):
 
         rec_thread = threading.Thread(target=rec_worker, daemon=True)
 
-        dlg = QDialog(self)
+        dlg = QDialog(None)
         dlg.setWindowTitle("Manual Recorder Toolbar")
-        dlg.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+        dlg.setWindowFlags(
+            Qt.WindowType.Window
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.WindowTitleHint
+            | Qt.WindowType.CustomizeWindowHint
+        )
         lay = QVBoxLayout(dlg)
         cnt_lbl = QLabel("Recorded steps: 0 | Assertions: 0")
         lay.addWidget(cnt_lbl)
@@ -1122,17 +1127,23 @@ class AITestingScreen(QWidget):
         stop_b.clicked.connect(dlg.accept)
 
         dlg.adjustSize()
-        screen = QApplication.primaryScreen()
+        screen = self.screen() or QApplication.primaryScreen()
         if screen is not None:
             geo = screen.availableGeometry()
             dlg.move(geo.right() - dlg.width() - 24, geo.top() + 24)
         rec_thread.start()
+        dlg.show()
+        dlg.raise_()
         dlg.exec()
         done_evt.set()
-        rec_thread.join(timeout=10)
+        rec_thread.join(timeout=25)
 
         rec = rec_holder["rec"]
-        if cancelled["flag"] or rec is None:
+        if cancelled["flag"]:
+            return
+        if rec is None:
+            if rec_holder["error"]:
+                QMessageBox.warning(self, "Recorder Error", rec_holder["error"])
             return
         if manual_assertions:
             rec.assertions.extend(manual_assertions)
