@@ -622,8 +622,9 @@ class AITestingScreen(QWidget):
         save_rec = self.save_rec_chk.isChecked()
         active_tc_id = self._active_test_case_id
         active_rec = self._active_recording
-        if active_rec is None and active_tc_id is not None and self.db is not None:
+        if active_tc_id is not None and self.db is not None:
             active_rec = RecordingService(self.db).get_active(active_tc_id)
+            self._active_recording = active_rec
         ds_obj = self.dataset_combo.currentData()
         ds_rows: list[dict[str, Any] | None] = (
             list(DatasetService(self.db).get_rows(ds_obj, enabled_only=True))

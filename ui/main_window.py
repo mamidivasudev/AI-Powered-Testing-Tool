@@ -175,6 +175,15 @@ class MainWindow(QMainWindow):
             btn.style().polish(btn)
         if index == 1:
             self.ai_testing.reload_credentials()
+            self.ai_testing.reload_datasets()
+            self.ai_testing._refresh_saved_recordings()
+            if self.ai_testing._active_test_case_id is not None and self.db is not None:
+                from services.recordings.service import RecordingService
+
+                self.ai_testing._active_recording = RecordingService(self.db).get_active(
+                    self.ai_testing._active_test_case_id
+                )
+                self.ai_testing._refresh_rec_badge()
         if index == 0:
             self.dashboard.refresh_data()
         elif index == 3:
