@@ -74,7 +74,7 @@ class ExecutionConfig(BaseModel):
     viewport_width: int = 1280
     viewport_height: int = 720
     max_actions: int = Field(
-        default_factory=lambda: int(os.getenv("RECORDONCE_MAX_ACTIONS", "20"))
+        default_factory=lambda: int(os.getenv("RECORDONCE_MAX_ACTIONS", "50"))
     )
     max_duration_sec: float = Field(
         default_factory=lambda: float(os.getenv("RECORDONCE_MAX_DURATION_SEC", "180"))
