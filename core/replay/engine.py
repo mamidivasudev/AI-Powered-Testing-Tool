@@ -143,6 +143,22 @@ def fingerprint_matches(expected_fp: dict[str, Any], live_info: dict[str, Any]) 
     if exp_type and live_type and exp_type != live_type:
         return False
 
+    # Combobox / <select> visible text reflects the currently selected option, which can differ across runs.
+    exp_role = str(expected_fp.get("role", "")).lower()
+    live_role = str(live_info.get("role", "")).lower()
+    if exp_tag == "select" or exp_role == "combobox":
+        if exp_role and live_role and exp_role != live_role:
+            return False
+        exp_lbl = str(expected_fp.get("label", "")).strip().lower()
+        live_lbl = str(live_info.get("label", "")).strip().lower()
+        if exp_lbl and live_lbl:
+            return (
+                exp_lbl in live_lbl
+                or live_lbl in exp_lbl
+                or difflib.SequenceMatcher(None, exp_lbl, live_lbl).ratio() >= 0.6
+            )
+        return True
+
     exp_name = (
         expected_fp.get("accessible_name")
         or expected_fp.get("label")

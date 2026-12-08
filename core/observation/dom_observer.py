@@ -179,7 +179,16 @@ def _build_candidate_locators(raw: dict[str, Any]) -> list[str]:
     locators: list[str] = []
     if test_id := attrs.get("data-testid"):
         locators.append(f'[data-testid="{_q(test_id)}"]')
-    if (role := raw.get("role")) and (acc := raw.get("accessible_name")) and role in ("button", "link", "switch", "checkbox", "menuitem"):
+    if (role := raw.get("role")) and (acc := raw.get("accessible_name")) and role in (
+        "button",
+        "link",
+        "switch",
+        "checkbox",
+        "menuitem",
+        "option",
+        "tab",
+        "radio",
+    ):
         safe_acc = _q(acc)[:60]
         locators.append(f'role={role}[name="{safe_acc}"]')
     if el_id := attrs.get("id"):
@@ -190,7 +199,9 @@ def _build_candidate_locators(raw: dict[str, Any]) -> list[str]:
         locators.append(f'{raw["tag"]}[placeholder="{_q(placeholder)}"]')
     if text := raw.get("text"):
         safe_text = _q(" ".join(text.split()))
-        if raw["tag"] in ("button", "a", "h1", "h2", "h3", "p"):
+        if raw["tag"] in ("button", "a", "h1", "h2", "h3", "p") or (
+            raw["tag"] == "li" and raw.get("role") == "option"
+        ):
             locators.append(f'{raw["tag"]}:has-text("{safe_text[:60]}")')
     if css_path := raw.get("css_path"):
         locators.append(css_path)

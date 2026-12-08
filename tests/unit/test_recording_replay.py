@@ -188,3 +188,40 @@ def test_playwright_exporter_compiles_and_json_roundtrip() -> None:
     round_tripped = import_recording_json(export_recording_json(rec))
     assert len(round_tripped.steps) == 3
     assert round_tripped.assertions[0].expected_value == "Welcome to HMS Dashboard"
+
+
+def test_combobox_fingerprint_and_option_locators() -> None:
+    from core.observation.dom_observer import _build_candidate_locators
+
+    exp_fp = {
+        "tag": "span",
+        "role": "combobox",
+        "accessible_name": "Development",
+        "text": "Development",
+        "label": "Environment",
+    }
+    live_fp = {
+        "tag": "span",
+        "role": "combobox",
+        "accessible_name": "Qa",
+        "text": "Qa",
+        "label": "Environment",
+    }
+    assert fingerprint_matches(exp_fp, live_fp) is True
+
+    # Different label should still reject
+    assert fingerprint_matches(exp_fp, {**live_fp, "label": "Region"}) is False
+
+    # Option role should prioritize role=option[name=...] and li:has-text(...) over dynamic IDs
+    cands = _build_candidate_locators(
+        {
+            "tag": "li",
+            "role": "option",
+            "accessible_name": "Qa",
+            "text": "Qa",
+            "attributes": {"id": "pn_id_322_1"},
+            "css_path": "#pn_id_322_1",
+        }
+    )
+    assert cands[0] == 'role=option[name="Qa"]'
+    assert 'li:has-text("Qa")' in cands
