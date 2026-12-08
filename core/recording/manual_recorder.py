@@ -93,12 +93,40 @@ _RECORDER_INIT_SCRIPT = """
     });
   }
 
+  let lastCbAt = 0;
+  let lastCbEl = null;
+
+  function isElVisible(el) {
+    const cs = window.getComputedStyle(el);
+    const rect = el.getBoundingClientRect();
+    return (
+      cs.display !== 'none' &&
+      cs.visibility !== 'hidden' &&
+      parseFloat(cs.opacity || '1') > 0 &&
+      rect.width > 1 &&
+      rect.height > 1
+    );
+  }
+
   document.addEventListener('click', (ev) => {
     const el = ev.target;
     if (!el) return;
     const tag = el.tagName ? el.tagName.toLowerCase() : '';
     const t = (el.getAttribute && (el.getAttribute('type') || '')).toLowerCase();
-    if (tag === 'input' && (t === 'checkbox' || t === 'radio')) return;
+    if (tag === 'input' && (t === 'checkbox' || t === 'radio')) {
+      if (!el.closest('label') && !isElVisible(el)) {
+        const host = el.closest('p-checkbox,p-tableheadercheckbox,p-tablerowcheckbox,[role="checkbox"],[role="radio"]') || el.parentElement;
+        if (host) {
+          const hRect = host.getBoundingClientRect();
+          if (hRect.width > 1 && hRect.height > 1) {
+            lastCbAt = Date.now();
+            lastCbEl = el;
+            emit('click', host, '');
+          }
+        }
+      }
+      return;
+    }
     if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
     emit('click', el, '');
   }, true);
@@ -122,18 +150,9 @@ _RECORDER_INIT_SCRIPT = """
     if (tag === 'select') {
       emit('select_option', el, el.value || '');
     } else if (tag === 'input' && (t === 'checkbox' || t === 'radio')) {
-      const cs = window.getComputedStyle(el);
-      const rect = el.getBoundingClientRect();
-      const visible = (
-        cs.display !== 'none' &&
-        cs.visibility !== 'hidden' &&
-        parseFloat(cs.opacity || '1') > 0 &&
-        rect.width > 1 &&
-        rect.height > 1
-      );
-      if (visible) {
+      if (isElVisible(el)) {
         emit(el.checked ? 'check' : 'uncheck', el, '');
-      } else if (!el.closest('label')) {
+      } else if (!el.closest('label') && !(lastCbEl === el && Date.now() - lastCbAt < 400)) {
         const host = el.closest('p-checkbox,p-tableheadercheckbox,p-tablerowcheckbox,[role="checkbox"],[role="radio"]') || el.parentElement;
         if (host) {
           const hRect = host.getBoundingClientRect();
@@ -150,6 +169,20 @@ _RECORDER_INIT_SCRIPT = """
       emit('press_key', null, ev.key);
     }
   }, true);
+
+  let lastScrollY = window.scrollY || 0;
+  let scrollTimer = null;
+  window.addEventListener('scroll', () => {
+    if (scrollTimer) clearTimeout(scrollTimer);
+    scrollTimer = setTimeout(() => {
+      const curY = window.scrollY || 0;
+      const delta = Math.round(curY - lastScrollY);
+      if (Math.abs(delta) >= 80) {
+        emit('scroll', null, (delta > 0 ? 'down:' : 'up:') + Math.abs(delta));
+        lastScrollY = curY;
+      }
+    }, 300);
+  }, { passive: true });
 })();
 """
 

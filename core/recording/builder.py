@@ -26,6 +26,7 @@ RECORDABLE_ACTIONS = frozenset(
         "uncheck",
         "press_key",
         "hover",
+        "scroll",
         "wait_for_text",
         "switch_frame",
     }

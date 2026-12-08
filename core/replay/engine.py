@@ -322,6 +322,16 @@ class ReplayEngine:
             assert locator_str is not None
             browser.hover(locator_str)
         elif action == "scroll":
+            direction, amount = "down", 400
+            if ":" in rendered_val:
+                d, _, a = rendered_val.partition(":")
+                direction = d.strip() or "down"
+                if a.strip().isdigit():
+                    amount = int(a.strip())
+            elif rendered_val.strip().isdigit():
+                amount = int(rendered_val.strip())
+            browser.scroll(direction, amount)
+        elif action == "scroll":
             browser.scroll(direction=rendered_val or "down")
         elif action == "wait_for_element":
             assert locator_str is not None
