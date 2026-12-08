@@ -45,6 +45,7 @@ from core.safety.policy import SafetyPolicyEngine
 from database.repositories.db import DatabaseManager
 from demo_application.server import HMSDemoServer
 from services.datasets.service import DatasetService
+from services.defects.service import DefectService
 from services.projects.store import ProjectProfile, ProjectStore
 from services.recordings.service import RecordingService
 from services.test_cases.service import TestCaseService
@@ -94,6 +95,7 @@ class AITestingScreen(QWidget):
         self._active_env = ""
         self._active_test_case_id: int | None = None
         self._active_recording: Recording | None = None
+        self._last_report: ExecutionReport | None = None
         self.on_run_finished = on_run_finished
         self._projects: list[ProjectProfile] = []
         self._demo_server: HMSDemoServer | None = None
@@ -336,6 +338,28 @@ class AITestingScreen(QWidget):
         split.setSizes([520, 420])
         root.addWidget(split, stretch=1)
 
+        # Auto-shown Failure & Bug Diagnosis card when a run does not PASS
+        self.bug_card, bug_lay = make_card("Failure & Bug Details", icon_name="safety")
+        self.bug_summary_lbl = QLabel("")
+        self.bug_summary_lbl.setWordWrap(True)
+        self.bug_summary_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        bug_lay.addWidget(self.bug_summary_lbl)
+        bug_btn_row = QHBoxLayout()
+        self.log_bug_btn = QPushButton(" Log Bug")
+        self.log_bug_btn.setObjectName("DangerButton")
+        self.log_bug_btn.setIcon(svg_icon("safety", "#fecdd3", 14))
+        self.log_bug_btn.clicked.connect(self._log_bug_from_last_run)
+        self.copy_bug_btn = QPushButton(" Copy Bug Report")
+        self.copy_bug_btn.setObjectName("SecondaryButton")
+        self.copy_bug_btn.setIcon(svg_icon("file_text", "#e2e8f0", 14))
+        self.copy_bug_btn.clicked.connect(self._copy_bug_report)
+        bug_btn_row.addWidget(self.log_bug_btn)
+        bug_btn_row.addWidget(self.copy_bug_btn)
+        bug_btn_row.addStretch()
+        bug_lay.addLayout(bug_btn_row)
+        self.bug_card.setVisible(False)
+        root.addWidget(self.bug_card)
+
         # Bottom gradient-tinted metric cards (Actions, Assertions, Duration)
         kpi_row = QHBoxLayout()
         kpi_row.setSpacing(12)
@@ -564,6 +588,8 @@ class AITestingScreen(QWidget):
 
         self._stop_event.clear()
         self._pause_event.clear()
+        self._last_report = None
+        self.bug_card.setVisible(False)
         self.timeline_list.clear()
         self.logs_box.clear()
         self.actions_val.setText("0")
@@ -1162,12 +1188,89 @@ class AITestingScreen(QWidget):
         self.assertions_val.setText(f"{passed_g}/{len(report.goals)}")
         self.duration_val.setText(f"{report.duration_seconds}s")
         self.live_status_lbl.setText(f"[{report.mode.upper()}] {report.status.value}: {report.summary}")
+        self._last_report = report
+        if report.status not in (ExecutionStatus.PASS, ExecutionStatus.CANCELLED):
+            self.bug_summary_lbl.setText(self._format_bug_summary(report))
+            self.bug_card.setVisible(True)
+        else:
+            self.bug_card.setVisible(False)
         self._refresh_rec_badge()
         self._refresh_saved_recordings(select_tc_id=self._active_test_case_id)
         if report.screenshots:
             self._update_screenshot(report.screenshots[-1])
         if self.on_run_finished:
             self.on_run_finished()
+
+    @staticmethod
+    def _format_bug_summary(report: ExecutionReport) -> str:
+        lines = [f"Status: {report.status.value}  |  URL: {report.url}"]
+        if report.summary:
+            lines.append(f"Reason: {report.summary}")
+        failed_steps = [s for s in report.steps if s.status != "OK"]
+        if failed_steps:
+            last_err = failed_steps[-1]
+            lines.append(f"Failed Step {last_err.step_number} ({last_err.tool_name}): {last_err.result_summary}")
+        failed_asserts = [a for a in report.assertions if not a.passed]
+        if failed_asserts:
+            a = failed_asserts[0]
+            lines.append(f"Expected: {a.expected_value}  |  Actual: {a.actual_value[:140]}")
+        if report.console_errors:
+            lines.append(f"Console Errors ({len(report.console_errors)}): {report.console_errors[0][:140]}")
+        if report.failed_requests:
+            lines.append(f"Failed HTTP Requests ({len(report.failed_requests)}): {report.failed_requests[0][:140]}")
+        return "\n".join(lines)
+
+    @staticmethod
+    def _build_bug_markdown(report: ExecutionReport) -> str:
+        steps_md = "\n".join(
+            f"{s.step_number}. [{s.status}] `{s.tool_name}` — {s.result_summary}" for s in report.steps
+        ) or "_No steps recorded_"
+        failed_asserts = "\n".join(
+            f"- Expected `{a.expected_value}`, Actual `{a.actual_value[:200]}`"
+            for a in report.assertions
+            if not a.passed
+        ) or f"- {report.summary}"
+        console_md = "\n".join(f"- {e}" for e in report.console_errors[:10]) or "_None_"
+        net_md = "\n".join(f"- {r}" for r in report.failed_requests[:10]) or "_None_"
+        return (
+            f"### [{report.status.value}] {report.objective or report.url}\n"
+            f"- **URL**: {report.url}\n"
+            f"- **Project / Env**: {report.project_name or 'Default'} / {report.environment_name or 'Local'}\n"
+            f"- **Run ID**: `{report.run_id}`\n\n"
+            f"#### Summary\n{report.summary}\n\n"
+            f"#### Steps Executed\n{steps_md}\n\n"
+            f"#### Expected vs Actual\n{failed_asserts}\n\n"
+            f"#### Console Errors\n{console_md}\n\n"
+            f"#### Failed HTTP Requests\n{net_md}\n\n"
+            f"#### Evidence\n"
+            f"- Screenshot: `{report.screenshots[-1] if report.screenshots else 'none'}`\n"
+            f"- Trace: `{report.trace_path or 'none'}`\n"
+        )
+
+    def _log_bug_from_last_run(self) -> None:
+        if self._last_report is None:
+            return
+        if self.db is None:
+            QMessageBox.warning(self, "Database Unavailable", "Cannot save defect without an active database.")
+            return
+        default_title = f"[{self._last_report.status.value}] {(self._last_report.summary or self._last_report.url)[:70]}"
+        title, ok = QInputDialog.getText(self, "Log Bug", "Defect title:", text=default_title)
+        if not ok:
+            return
+        row = DefectService(self.db).create_from_report(self._last_report, title=title.strip() or default_title)
+        QMessageBox.information(
+            self,
+            "Bug Logged",
+            f"Saved defect {row.defect_code}: {row.title}\n\nView it anytime under History -> Defects & Retest.",
+        )
+
+    def _copy_bug_report(self) -> None:
+        if self._last_report is None:
+            return
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(self._build_bug_markdown(self._last_report))
+        QMessageBox.information(self, "Copied", "Bug report copied to clipboard (Markdown).")
 
     def cleanup(self) -> None:
         self._stop_event.set()

@@ -139,6 +139,57 @@ def test_saved_recordings_dropdown_loads_and_selects_recording(tmp_path: Path) -
         win.close()
 
 
+def test_failure_bug_panel_and_log_bug(tmp_path: Path, monkeypatch: Any) -> None:
+    from PySide6.QtWidgets import QInputDialog, QMessageBox
+    from core.models import ExecutionReport, ExecutionStepRecord
+    from database.repositories.db import DatabaseManager
+    from services.defects.service import DefectService
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    _ = QApplication.instance() or QApplication([])
+    db = DatabaseManager(tmp_path / "test_bug.db")
+    win = MainWindow()
+    try:
+        screen = win.ai_testing
+        screen.db = db
+        fail_report = ExecutionReport(
+            run_id="run123",
+            objective="Login flow",
+            url="https://example.com/login",
+            status=ExecutionStatus.FAIL,
+            started_at="2026-12-07T10:00:00",
+            summary="Button not found",
+            console_errors=["Uncaught TypeError: x is null"],
+            failed_requests=["500 POST /api/login"],
+            steps=[
+                ExecutionStepRecord(
+                    step_number=1,
+                    phase="REPLAY",
+                    tool_name="click",
+                    result_summary="Element missing",
+                    status="ERROR",
+                )
+            ],
+        )
+        screen._on_finished(fail_report)
+        assert not screen.bug_card.isHidden()
+        assert "Button not found" in screen.bug_summary_lbl.text()
+        assert "Console Errors (1)" in screen.bug_summary_lbl.text()
+
+        monkeypatch.setattr(QInputDialog, "getText", lambda *a, **kw: ("Login button missing", True))
+        monkeypatch.setattr(QMessageBox, "information", lambda *a, **kw: QMessageBox.StandardButton.Ok)
+        screen._log_bug_from_last_run()
+        defects = DefectService(db).list_all()
+        assert len(defects) == 1
+        assert defects[0].title == "Login button missing"
+
+        pass_report = fail_report.model_copy(update={"status": ExecutionStatus.PASS, "summary": "OK"})
+        screen._on_finished(pass_report)
+        assert screen.bug_card.isHidden()
+    finally:
+        win.close()
+
+
 def test_ensure_host_allowed_prompts_and_adds_host(tmp_path: Path, monkeypatch: Any) -> None:
     from PySide6.QtWidgets import QMessageBox
 
