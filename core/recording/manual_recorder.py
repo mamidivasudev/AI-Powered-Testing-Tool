@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from typing import Any, Callable
 
 from config.settings import AppSettings
@@ -142,7 +143,10 @@ _RECORDER_INIT_SCRIPT = """
     const t = (el.getAttribute('type') || '').toLowerCase();
     if (tag === 'input' && (t === 'checkbox' || t === 'radio')) return;
     if (tag === 'select') return;
-    const val = t === 'password' ? '{{TEST_PASSWORD}}' : (el.value || '');
+    // A show-password toggle flips type to "text": still treat it as a password by name/id/label hints.
+    const hint = [el.getAttribute('name'), el.id, el.getAttribute('autocomplete')].join(' ');
+    const isPw = t === 'password' || /(password|passwd|passcode|pwd)/i.test(hint);
+    const val = isPw ? '{{TEST_PASSWORD}}' : (el.value || '');
     emit('fill', el, val);
   }, true);
 
@@ -213,9 +217,13 @@ class ManualRecorder:
         self,
         settings: AppSettings | None = None,
         on_step: Callable[[int], None] | None = None,
+        secrets: dict[str, str] | None = None,
     ) -> None:
         self.settings = settings or AppSettings()
         self.on_step = on_step
+        self._secrets = dict(secrets or {})
+        # record_step runs on the Playwright thread, undo on the UI thread.
+        self._lock = threading.Lock()
         self.safety = SafetyPolicyEngine(self.settings.execution)
         self.browser: BrowserEngine | None = None
         self.builder: RecordingBuilder | None = None
@@ -233,7 +241,7 @@ class ManualRecorder:
         if not decision.allowed:
             raise ValueError(f"BLOCKED: {decision.reason}")
 
-        self.builder = RecordingBuilder(base_url=url, source="manual")
+        self.builder = RecordingBuilder(base_url=url, source="manual", secrets=self._secrets)
         self.browser = BrowserEngine(
             config=self.settings.execution,
             request_validator=lambda req_url, method, is_nav: self._validate_req(req_url, method, is_nav),
@@ -281,13 +289,14 @@ class ManualRecorder:
             if obs_el.input_type == "password":
                 val = "{{TEST_PASSWORD}}"
 
-        self.builder.record_step(
-            action=action,
-            element=obs_el,
-            value=val,
-            url_before=self._last_url,
-            url_after=cur_url,
-        )
+        with self._lock:
+            self.builder.record_step(
+                action=action,
+                element=obs_el,
+                value=val,
+                url_before=self._last_url,
+                url_after=cur_url,
+            )
         self._last_url = cur_url
         if self.on_step:
             self.on_step(self.step_count)
@@ -300,12 +309,13 @@ class ManualRecorder:
 
     def undo_last_step(self) -> bool:
         """Remove the most recently recorded step, if any."""
-        if self.builder is not None and self.builder._steps:
-            self.builder._steps.pop()
-            if self.on_step:
-                self.on_step(self.step_count)
-            return True
-        return False
+        with self._lock:
+            popped = bool(self.builder is not None and self.builder._steps)
+            if popped:
+                self.builder._steps.pop()  # type: ignore[union-attr]
+        if popped and self.on_step:
+            self.on_step(self.step_count)
+        return popped
 
     def poll(self, timeout_ms: int = 100) -> None:
         """Pump Playwright events while waiting for user interaction."""

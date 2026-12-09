@@ -5,7 +5,7 @@ from __future__ import annotations
 import fnmatch
 import re
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, quote_plus, urlsplit
 
 from config.settings import ExecutionConfig
 from core.models import ObservedElement, PageObservation, ToolCallRequest
@@ -27,6 +27,9 @@ _READ_ONLY_POST_PATHS = re.compile(r"(login|signin|sign-in|log-in|auth|session|t
 
 # Keys that submit a form / activate the focused control.
 _ACTIVATION_KEYS = {"enter", "return", "numpadenter", " ", "space"}
+
+# Every pointer action that can activate a control must obey the same destructive/submit rules.
+_CLICK_LIKE_TOOLS = frozenset({"click", "double_click", "right_click"})
 
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
@@ -236,7 +239,7 @@ class SafetyPolicyEngine:
             url = str(args.get("url", ""))
             return self.validate_url(url)
 
-        if tool in ("click", "hover", "check", "uncheck"):
+        if tool in _CLICK_LIKE_TOOLS or tool in ("hover", "check", "uncheck"):
             ref = args.get("element_ref")
             el = self._find_element(ref, observation)
             if el is None:
@@ -244,7 +247,7 @@ class SafetyPolicyEngine:
             if not self.config.allow_destructive:
                 if reason := self._is_destructive_element(el):
                     return self._record_block(reason)
-            if tool == "click":
+            if tool in _CLICK_LIKE_TOOLS:
                 if not self.config.allow_form_submit and el.attributes.get("type", "").lower() == "submit":
                     return self._record_block("Form submission is disabled by safety policy")
                 if self.config.read_only and (risk := self._sensitive_reason(el)):
@@ -321,7 +324,11 @@ class SafetyPolicyEngine:
         Longest secrets are masked first so a short secret (e.g. username "demo") cannot
         break up a longer one (password "demo123") and leave a readable fragment.
         """
-        secret_vals = sorted({v for v in secrets.values() if v}, key=len, reverse=True)
+        secret_vals = sorted(
+            {form for v in secrets.values() if v for form in (v, quote(v, safe=""), quote_plus(v))},
+            key=len,
+            reverse=True,
+        )
         if isinstance(value, str):
             masked = value
             for sv in secret_vals:

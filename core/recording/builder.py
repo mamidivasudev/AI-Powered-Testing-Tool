@@ -34,6 +34,20 @@ RECORDABLE_ACTIONS = frozenset(
 
 _PLACEHOLDER_RE = re.compile(r"\{\{([A-Za-z0-9_]+)\}\}")
 
+# A field that *behaves* like a password even when its type was flipped to "text" by a show-password toggle.
+# Only technical identifiers (name/id/autocomplete) are used: human labels such as "Email to reset password" must not match.
+_PASSWORD_HINT_RE = re.compile(r"(password|passwd|passcode|pwd)", re.IGNORECASE)
+
+
+def is_password_like(
+    input_type: str = "",
+    *hints: str,
+) -> bool:
+    """True for type=password inputs and for fields whose technical name/id says 'password'."""
+    if (input_type or "").lower() == "password":
+        return True
+    return any(h and _PASSWORD_HINT_RE.search(h) for h in hints)
+
 
 def _classify_locator(loc: str, el: ObservedElement) -> RecordedLocator:
     if loc.startswith("[data-testid="):
@@ -114,7 +128,11 @@ class RecordingBuilder:
         """Replace real secrets or dataset values with {{PLACEHOLDER}} tokens."""
         if not raw_value:
             return ""
-        is_pw = element is not None and element.input_type.lower() == "password"
+        is_pw = element is not None and is_password_like(
+            element.input_type,
+            element.attributes.get("name", ""),
+            element.attributes.get("id", ""),
+        )
         if is_pw:
             if _PLACEHOLDER_RE.fullmatch(raw_value.strip()):
                 return raw_value.strip()

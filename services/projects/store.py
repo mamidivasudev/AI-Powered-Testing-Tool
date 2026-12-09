@@ -76,9 +76,17 @@ class ProjectStore:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
             return [ProjectProfile(**item) for item in raw]
         except Exception:  # noqa: BLE001
+            # Keep the unreadable file for manual recovery instead of silently overwriting it on the next save.
+            try:
+                self.path.replace(self.path.with_suffix(".json.corrupt"))
+            except OSError:
+                pass
             return default_projects()
 
     def save(self, projects: list[ProjectProfile]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         payload = [p.model_dump() for p in projects]
-        self.path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        # Atomic write: a crash mid-save must never leave a truncated projects.json.
+        tmp = self.path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        tmp.replace(self.path)

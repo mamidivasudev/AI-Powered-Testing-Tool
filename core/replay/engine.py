@@ -264,6 +264,29 @@ class ReplayEngine:
             time.sleep(0.15)
         return None, None
 
+    @staticmethod
+    def _step_delay(
+        delay: float,
+        stop_event: threading.Event,
+        pause_event: threading.Event,
+        loop_detector: LoopDetector,
+        emit: Callable[[dict[str, Any]], None],
+    ) -> None:
+        """Inter-step delay that honours Pause/Stop immediately and never bills paused time to the run budget."""
+        end = time.monotonic() + delay
+        while not stop_event.is_set():
+            if pause_event.is_set():
+                emit({"type": "status", "text": "Replay paused..."})
+                paused_at = time.monotonic()
+                while pause_event.is_set() and not stop_event.is_set():
+                    stop_event.wait(0.1)
+                loop_detector.exclude_time(time.monotonic() - paused_at)
+                return  # the pause already satisfied the delay
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                return
+            stop_event.wait(min(0.1, remaining))
+
     def _apply_wait(self, step: RecordedStep, browser: BrowserEngine) -> None:
         if step.wait_after == "none":
             return
@@ -339,8 +362,6 @@ class ReplayEngine:
                 except Exception:  # noqa: BLE001
                     pass
             browser.scroll(direction, amount)
-        elif action == "scroll":
-            browser.scroll(direction=rendered_val or "down")
         elif action == "wait_for_element":
             assert locator_str is not None
             browser.wait_for_element(locator_str)
@@ -476,8 +497,15 @@ class ReplayEngine:
                 steps=steps_log,
                 safety_events=safety.safety_events,
                 intervention_events=[e.model_dump() for e in interventions.events],
-                console_errors=browser.console_errors if browser else [],
-                failed_requests=browser.failed_requests if browser else [],
+                console_errors=[SafetyPolicyEngine.mask_secrets(c, secrets) for c in browser.console_errors]
+                if browser
+                else [],
+                failed_requests=[
+                    SafetyPolicyEngine.mask_secrets(r, secrets)
+                    for r in (*browser.failed_requests, *browser.http_errors)
+                ]
+                if browser
+                else [],
                 dialogs=list(browser.dialogs) if browser else [],
                 screenshots=[s for s in screenshots if s],
                 trace_path=trace_file,
@@ -585,6 +613,7 @@ class ReplayEngine:
                         url=browser.page.url,
                     )
                     steps_log.append(rec)
+                    prev_step = None
                     continue
 
                 if step.action in (
@@ -626,6 +655,7 @@ class ReplayEngine:
                             url=browser.page.url,
                         )
                     )
+                    prev_step = None
                     continue
 
                 # Skip duplicate check/uncheck on hidden <input> immediately after clicking its <label> toggle
@@ -834,8 +864,10 @@ class ReplayEngine:
                         "url": browser.page.url,
                     }
                 )
-                if self.settings.execution.replay_step_delay_sec > 0 and not stop_event.is_set():
-                    stop_event.wait(self.settings.execution.replay_step_delay_sec)
+                if self.settings.execution.replay_step_delay_sec > 0:
+                    self._step_delay(
+                        self.settings.execution.replay_step_delay_sec, stop_event, pause_event, loop_detector, emit
+                    )
                 prev_step = step
 
                 # Step-level deterministic assertions bound to this step

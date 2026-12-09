@@ -7,6 +7,7 @@ from typing import Callable
 
 from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -121,10 +122,21 @@ class MasterResetDialog(QDialog):
 
         if self.backup_chk.isChecked():
             path, _ = QFileDialog.getSaveFileName(self, "Save Pre-Reset Backup", "recordonce_pre_reset.zip", "ZIP (*.zip)")
-            if path:
+            if not path:
+                # The user asked for a backup first: never fall through to an unbacked-up reset.
+                QMessageBox.information(self, "Reset Cancelled", "No backup location chosen. Nothing was reset.")
+                return
+            try:
                 BackupService().export_backup(Path(path))
+            except Exception as exc:  # noqa: BLE001
+                QMessageBox.warning(self, "Backup Failed", f"Could not create the backup, so nothing was reset:\n{exc}")
+                return
 
-        summary = self.svc.reset(selected, pin, require_pin=self.require_pin)
+        try:
+            summary = self.svc.reset(selected, pin, require_pin=self.require_pin)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "Master Reset Failed", f"The reset could not be completed:\n{exc}")
+            return
         details = "\n".join(f"- {k}: {v} item(s) cleared" for k, v in summary.items())
         QMessageBox.information(self, "Master Reset Complete", f"Reset completed:\n{details}")
         self.accept()
@@ -390,9 +402,24 @@ class SettingsScreen(QWidget):
 
     def _restore(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Restore Backup", "", "ZIP (*.zip)")
-        if path:
+        if not path:
+            return
+        ans = QMessageBox.question(
+            self,
+            "Restore Backup?",
+            "Restoring overwrites your current database, projects and reports with the contents of this backup.\n\n"
+            "Consider taking a backup first. Continue?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        try:
             restored = BackupService().restore_backup(Path(path))
-            QMessageBox.information(self, "Restored", f"Restored {len(restored)} file(s). Restart app to reload DB.")
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "Restore Failed", f"Could not restore this backup:\n{exc}")
+            return
+        QMessageBox.information(self, "Restored", f"Restored {len(restored)} file(s). Restart app to reload DB.")
 
     def _master_reset(self) -> None:
         db = self.db or DatabaseManager()
@@ -402,7 +429,11 @@ class SettingsScreen(QWidget):
 
     def _test_connection(self) -> None:
         self._apply()
-        ok, msg = OllamaClient(self.settings.ollama).health_check()
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)  # health_check blocks up to the request timeout
+        try:
+            ok, msg = OllamaClient(self.settings.ollama).health_check()
+        finally:
+            QApplication.restoreOverrideCursor()
         pill_lbl = self.conn_pill.findChild(QLabel, "StatusPill")
         if pill_lbl is not None:
             pill_lbl.setText("Connected to Ollama" if ok else "Connection Failed")

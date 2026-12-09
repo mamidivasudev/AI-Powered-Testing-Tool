@@ -1425,8 +1425,26 @@ class TestSuitesScreen(QWidget):
     def _delete_suite(self) -> None:
         row = self.suite_list.currentRow()
         if 0 <= row < len(self._suite_ids):
+            if self._worker is not None and self._worker.is_alive():
+                QMessageBox.information(self, "Suite running", "Stop the running suite before deleting suites.")
+                return
+            ans = QMessageBox.question(
+                self,
+                "Delete Suite?",
+                f"Delete suite '{self.suite_list.item(row).text()}'? This cannot be undone.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                return
             self.suite_svc.delete_suite(self._suite_ids[row])
             self.refresh()
+
+    def cleanup(self) -> None:
+        """Stop a running suite and let Chromium shut down before the window closes."""
+        self._stop_event.set()
+        if self._worker is not None and self._worker.is_alive():
+            self._worker.join(timeout=15)
 
     def _stop_suite(self) -> None:
         self._stop_event.set()

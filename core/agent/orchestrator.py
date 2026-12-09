@@ -337,8 +337,15 @@ class AgentOrchestrator:
                 steps=steps,
                 safety_events=safety.safety_events,
                 intervention_events=[e.model_dump() for e in interventions.events],
-                console_errors=browser.console_errors if browser else [],
-                failed_requests=browser.failed_requests if browser else [],
+                console_errors=[SafetyPolicyEngine.mask_secrets(c, secrets) for c in browser.console_errors]
+                if browser
+                else [],
+                failed_requests=[
+                    SafetyPolicyEngine.mask_secrets(r, secrets)
+                    for r in (*browser.failed_requests, *browser.http_errors)
+                ]
+                if browser
+                else [],
                 dialogs=list(browser.dialogs) if browser else [],
                 screenshots=[s for s in screenshots if s],
                 test_case_id=test_case_id,

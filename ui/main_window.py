@@ -174,16 +174,8 @@ class MainWindow(QMainWindow):
             btn.style().unpolish(btn)
             btn.style().polish(btn)
         if index == 1:
-            self.ai_testing.reload_credentials()
-            self.ai_testing.reload_datasets()
-            self.ai_testing._refresh_saved_recordings()
-            if self.ai_testing._active_test_case_id is not None and self.db is not None:
-                from services.recordings.service import RecordingService
-
-                self.ai_testing._active_recording = RecordingService(self.db).get_active(
-                    self.ai_testing._active_test_case_id
-                )
-                self.ai_testing._refresh_rec_badge()
+            self.ai_testing.reload_credentials()  # also refreshes datasets
+            self.ai_testing.sync_with_db()
         if index == 0:
             self.dashboard.refresh_data()
         elif index == 3:
@@ -243,6 +235,7 @@ class MainWindow(QMainWindow):
         self.projects.reload()
         self.ai_testing.reload_projects()
         self.ai_testing.reload_credentials()
+        self.ai_testing.sync_with_db()  # clears the now-deleted active test case / recording / dropdown
         self.test_cases.refresh()
         self.test_suites.refresh()
         self.test_data.refresh()
@@ -260,6 +253,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
         self.ai_testing.cleanup()
+        self.test_suites.cleanup()
         super().closeEvent(event)
 
 

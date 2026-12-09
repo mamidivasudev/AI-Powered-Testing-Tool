@@ -38,6 +38,8 @@ class BrowserEngine:
         self._active_frame: Frame | None = None
         self.console_errors: list[str] = []
         self.failed_requests: list[str] = []
+        # "<status> <METHOD> <url>" for document/XHR/fetch responses with status >= 400.
+        self.http_errors: list[str] = []
         self.dialogs: list[str] = []
         self._tracing = False
 
@@ -82,6 +84,7 @@ class BrowserEngine:
     def _attach_page_listeners(self, page: Page) -> None:
         page.on("console", self._on_console)
         page.on("requestfailed", self._on_request_failed)
+        page.on("response", self._on_response)
         page.on("dialog", self._on_dialog)
 
     def _on_dialog(self, dialog) -> None:  # type: ignore[no-untyped-def]
@@ -97,23 +100,43 @@ class BrowserEngine:
 
     def _handle_route(self, route) -> None:  # type: ignore[no-untyped-def]
         req = route.request
-        if self._request_validator is not None:
-            allowed = self._request_validator(req.url, req.method, req.is_navigation_request())
-        elif self._url_validator is not None:
-            allowed = self._url_validator(req.url)
-        else:
-            allowed = True
-        if allowed:
-            route.continue_()
-        else:
-            route.abort()
+        try:
+            if self._request_validator is not None:
+                allowed = self._request_validator(req.url, req.method, req.is_navigation_request())
+            elif self._url_validator is not None:
+                allowed = self._url_validator(req.url)
+            else:
+                allowed = True
+        except Exception:  # noqa: BLE001 - a crashing validator must fail closed, never leave the request hanging
+            allowed = False
+        try:
+            if allowed:
+                route.continue_()
+            else:
+                route.abort()
+        except Exception:  # noqa: BLE001 - page/context already closed
+            pass
 
     def _on_console(self, msg) -> None:  # type: ignore[no-untyped-def]
         if msg.type == "error":
             self.console_errors.append(msg.text[:300])
 
     def _on_request_failed(self, req) -> None:  # type: ignore[no-untyped-def]
+        # ERR_ABORTED = the browser cancelled it itself (navigation / SPA route change): not a real failure.
+        try:
+            reason = str(req.failure or "")
+        except Exception:  # noqa: BLE001
+            reason = ""
+        if "ERR_ABORTED" in reason:
+            return
         self.failed_requests.append(f"{req.method} {req.url}")
+
+    def _on_response(self, resp) -> None:  # type: ignore[no-untyped-def]
+        try:
+            if resp.status >= 400 and resp.request.resource_type in ("document", "xhr", "fetch"):
+                self.http_errors.append(f"{resp.status} {resp.request.method} {resp.url}")
+        except Exception:  # noqa: BLE001
+            pass
 
     def close(self, trace_path: Path | None = None) -> None:
         """Close page, context, browser, and Playwright safely.

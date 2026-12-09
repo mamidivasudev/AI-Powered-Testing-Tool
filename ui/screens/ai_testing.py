@@ -11,7 +11,7 @@ from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QBrush, QColor, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -90,6 +90,7 @@ class AITestingScreen(QWidget):
         self.db = db
         self.cred_mgr = CredentialManager(db) if db is not None else None
         self._worker_thread: threading.Thread | None = None
+        self._running = False
         self._url_dirty = False  # becomes True once the user types in the URL box
         self._active_project = ""
         self._active_env = ""
@@ -125,11 +126,11 @@ class AITestingScreen(QWidget):
         root.setContentsMargins(24, 16, 24, 16)
         root.setSpacing(12)
 
-        discover_btn = QPushButton(" Discover App")
+        self.discover_btn = discover_btn = QPushButton(" Discover App")
         discover_btn.setObjectName("SecondaryButton")
         discover_btn.clicked.connect(self._discover_app)
 
-        explore_btn = QPushButton(" Auto Explore Menus")
+        self.explore_btn = explore_btn = QPushButton(" Auto Explore Menus")
         explore_btn.setObjectName("SecondaryButton")
         explore_btn.setToolTip("Log in automatically and visit every menu & tab to check for errors")
         explore_btn.clicked.connect(self._run_exploratory)
@@ -408,13 +409,92 @@ class AITestingScreen(QWidget):
                     break
 
     def reload_projects(self) -> None:
+        prev_project = self.project_combo.currentText()
+        prev_env = self.env_combo.currentText()
         self._projects = self.project_store.load()
         self.project_combo.blockSignals(True)
         self.project_combo.clear()
         for proj in self._projects:
             self.project_combo.addItem(proj.name)
+        keep_idx = max(self.project_combo.findText(prev_project), 0) if prev_project else 0
+        self.project_combo.setCurrentIndex(keep_idx)
         self.project_combo.blockSignals(False)
-        self._on_project_changed(0)
+        self._on_project_changed(keep_idx)
+        env_idx = self.env_combo.findText(prev_env) if prev_env else -1
+        if env_idx > 0:
+            self.env_combo.setCurrentIndex(env_idx)
+
+    def sync_with_db(self) -> None:
+        """Drop references to test cases/recordings deleted elsewhere (Test Cases screen, Master Reset)."""
+        if self.db is not None and self._active_test_case_id is not None:
+            if TestCaseService(self.db).get(self._active_test_case_id) is None:
+                self._active_test_case_id = None
+                self._active_recording = None
+            else:
+                self._active_recording = RecordingService(self.db).get_active(self._active_test_case_id)
+        self._refresh_saved_recordings()
+        self._refresh_rec_badge()
+
+    def _set_running(self, running: bool) -> None:
+        """Single source of truth for run-related button state (prevents overlapping browser sessions)."""
+        self._running = running
+        for btn in (self.start_btn, self.plan_btn, self.explore_btn, self.discover_btn, self.record_btn):
+            btn.setEnabled(not running)
+        self.pause_btn.setEnabled(running)
+        self.stop_btn.setEnabled(running)
+        if running:
+            self.pause_btn.setText("Pause")
+
+    def _demo_host_for(self, url: str) -> str:
+        """host:port of `url` only if it is exactly the built-in demo server's origin (no prefix matching)."""
+        if self._demo_server is None:
+            return ""
+        try:
+            a, b = urlsplit(url), urlsplit(self._demo_server.base_url)
+            if a.scheme == b.scheme and a.hostname == b.hostname and a.port == b.port:
+                return f"{a.hostname}:{a.port}" if a.port else str(a.hostname)
+        except ValueError:
+            pass
+        return ""
+
+    def _current_password_secrets(self) -> dict[str, str]:
+        """Known password values (saved credential or the Pass field) so a recording can never contain them."""
+        secrets: dict[str, str] = {}
+        alias = self.cred_combo.currentData() or ""
+        if alias and self.cred_mgr is not None:
+            try:
+                secrets.update(self.cred_mgr.get_secrets_for_alias(alias))
+            except Exception:  # noqa: BLE001
+                pass
+        if self.pass_input.text():
+            secrets.setdefault("TEST_PASSWORD", self.pass_input.text())
+        return {k: v for k, v in secrets.items() if "PASSWORD" in k.upper() and v}
+
+    def _scoped_settings(self, url: str) -> tuple[AppSettings, str, str]:
+        """Per-run settings scoped to the selected environment's host allow-lists and safety flags."""
+        run_settings = AppSettings(
+            ollama=self.settings.ollama.model_copy(),
+            execution=self.settings.execution.model_copy(),
+        )
+        run_settings.execution.headless = self.headless_chk.isChecked()
+        project_name = self._active_project or "Default"
+        env_name = self._active_env or "Local"
+        p_idx = self.project_combo.currentIndex()
+        e_idx = self.env_combo.currentIndex()
+        if 0 <= p_idx < len(self._projects) and 0 <= e_idx < len(self._projects[p_idx].environments):
+            env = self._projects[p_idx].environments[e_idx]
+            hosts = list(env.allowed_hosts)
+            if demo_host := self._demo_host_for(url):
+                hosts.append(demo_host)
+            run_settings.execution.allowed_hosts = list(dict.fromkeys(hosts))
+            run_settings.execution.allowed_asset_hosts = list(
+                dict.fromkeys([*self.settings.execution.allowed_asset_hosts, *env.allowed_asset_hosts])
+            )
+            run_settings.execution.read_only = env.read_only
+            run_settings.execution.allow_destructive = env.allow_destructive and not env.read_only
+            project_name = self._projects[p_idx].name
+            env_name = env.name
+        return run_settings, project_name, env_name
 
     def _toggle_pass_visibility(self) -> None:
         showing = self.pass_input.echoMode() == QLineEdit.EchoMode.Password
@@ -452,7 +532,13 @@ class AITestingScreen(QWidget):
                 f"Create {preset_path} to store local test presets (gitignored).",
             )
             return
-        data = json.loads(preset_path.read_text(encoding="utf-8"))
+        try:
+            data = json.loads(preset_path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("expected a JSON object")
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Invalid Local Preset", f"Could not read {preset_path.name}: {exc}")
+            return
         self._url_dirty = True
         alias = str(data.get("credential_alias", ""))
         if alias:
@@ -467,8 +553,13 @@ class AITestingScreen(QWidget):
 
     def _load_local_hms_demo(self) -> None:
         if self._demo_server is None:
-            self._demo_server = HMSDemoServer()
-            self._demo_server.start()
+            try:
+                server = HMSDemoServer()
+                server.start()
+                self._demo_server = server
+            except Exception as exc:  # noqa: BLE001
+                QMessageBox.warning(self, "Demo Server Error", f"Could not start the local HMS demo: {exc}")
+                return
         self._url_dirty = True
         self.url_input.setText(f"{self._demo_server.base_url}/login")
         self.user_input.setText("demo")
@@ -483,14 +574,21 @@ class AITestingScreen(QWidget):
         if not url:
             QMessageBox.warning(self, "Missing URL", "Enter an Application URL first.")
             return
+        if not self._ensure_host_allowed(url):
+            return
         from core.agent.discovery import AppDiscovery
 
+        disc_settings, _, _ = self._scoped_settings(url)
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            amap = AppDiscovery(self.settings).discover(url, max_pages=3)
-            summary = "\n".join(f"- {p.title or p.url} ({len(p.inputs)} inputs, {len(p.buttons)} buttons)" for p in amap.pages)
-            QMessageBox.information(self, "Application Discovery", f"Discovered {len(amap.pages)} page(s):\n{summary}")
+            amap = AppDiscovery(disc_settings).discover(url, max_pages=3)
         except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(self, "Discovery Error", str(exc))
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, "Discovery Error", (str(exc).splitlines() or ["Discovery failed."])[0])
+            return
+        QApplication.restoreOverrideCursor()
+        summary = "\n".join(f"- {p.title or p.url} ({len(p.inputs)} inputs, {len(p.buttons)} buttons)" for p in amap.pages)
+        QMessageBox.information(self, "Application Discovery", f"Discovered {len(amap.pages)} page(s):\n{summary}")
 
     def _run_exploratory(self) -> None:
         url = self.url_input.text().strip()
@@ -499,28 +597,11 @@ class AITestingScreen(QWidget):
             return
         if not self._ensure_host_allowed(url):
             return
+        if self._running:
+            return
         from core.agent.menu_crawler import AuthenticatedMenuExplorer
 
-        run_settings = AppSettings(
-            ollama=self.settings.ollama.model_copy(),
-            execution=self.settings.execution.model_copy(),
-        )
-        run_settings.execution.headless = self.headless_chk.isChecked()
-        p_idx = self.project_combo.currentIndex()
-        e_idx = self.env_combo.currentIndex()
-        project_name = self._active_project or "Default"
-        env_name = self._active_env or "Local"
-        if 0 <= p_idx < len(self._projects) and 0 <= e_idx < len(self._projects[p_idx].environments):
-            env = self._projects[p_idx].environments[e_idx]
-            hosts = list(env.allowed_hosts)
-            if self._demo_server is not None and url.startswith(self._demo_server.base_url):
-                hosts.append(url.split("//", 1)[-1].split("/", 1)[0])
-            run_settings.execution.allowed_hosts = list(dict.fromkeys(hosts))
-            run_settings.execution.allowed_asset_hosts = list(
-                dict.fromkeys([*self.settings.execution.allowed_asset_hosts, *env.allowed_asset_hosts])
-            )
-            project_name = self._projects[p_idx].name
-            env_name = env.name
+        run_settings, project_name, env_name = self._scoped_settings(url)
 
         username = self.user_input.text()
         password = self.pass_input.text()
@@ -544,23 +625,41 @@ class AITestingScreen(QWidget):
         self.assertions_val.setText("0/0")
         self.duration_val.setText("0s")
         self.live_status_lbl.setText("Starting Auto Explore Menus...")
-        self.start_btn.setEnabled(False)
-        self.pause_btn.setEnabled(True)
-        self.pause_btn.setText("Pause")
-        self.stop_btn.setEnabled(True)
+        self._set_running(True)
 
         def worker() -> None:
-            report = AuthenticatedMenuExplorer(run_settings).run(
-                url=url,
-                username=username,
-                password=password,
-                project_name=project_name,
-                environment_name=env_name,
-                session_name=session_name,
-                stop_event=self._stop_event,
-                pause_event=self._pause_event,
-                event_callback=self._signals.event.emit,
-            )
+            try:
+                report = AuthenticatedMenuExplorer(run_settings).run(
+                    url=url,
+                    username=username,
+                    password=password,
+                    project_name=project_name,
+                    environment_name=env_name,
+                    session_name=session_name,
+                    stop_event=self._stop_event,
+                    pause_event=self._pause_event,
+                    event_callback=self._signals.event.emit,
+                )
+                if self.db is not None:
+                    try:
+                        self.db.save_execution_report(
+                            report, project_name=project_name, environment_name=env_name, test_case_id=None
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        self._signals.log.emit(f"Could not save Explore run to history database: {exc}")
+            except Exception as exc:  # noqa: BLE001 - never leave the UI stuck in "running"
+                reason = SafetyPolicyEngine.mask_secrets(
+                    str(exc), {"TEST_USERNAME": username, "TEST_PASSWORD": password}
+                )
+                report = ExecutionReport(
+                    run_id="error",
+                    objective=f"Auto Explore all menus & tabs on {url}",
+                    url=url,
+                    status=ExecutionStatus.ERROR,
+                    mode="ai",
+                    started_at=datetime.now().isoformat(timespec="seconds"),
+                    summary=f"Auto Explore failed: {reason}",
+                )
             self._signals.finished.emit(report)
 
         self._worker_thread = threading.Thread(target=worker, daemon=True)
@@ -586,14 +685,18 @@ class AITestingScreen(QWidget):
         hostname = (parsed.hostname or "").lower()
         if not hostname:
             return True
-        if self._demo_server is not None and url.startswith(self._demo_server.base_url):
+        if self._demo_host_for(url):
             return True
         p_idx = self.project_combo.currentIndex()
         e_idx = self.env_combo.currentIndex()
         if not (0 <= p_idx < len(self._projects) and 0 <= e_idx < len(self._projects[p_idx].environments)):
             return True
         env = self._projects[p_idx].environments[e_idx]
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        try:
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        except ValueError:
+            QMessageBox.warning(self, "Invalid URL", f"'{url}' has an invalid port.")
+            return False
         if SafetyPolicyEngine()._host_matches(hostname, env.allowed_hosts, port):
             return True
         ans = QMessageBox.question(
@@ -617,6 +720,8 @@ class AITestingScreen(QWidget):
             return
         if not self._ensure_host_allowed(url):
             return
+        if self._running:
+            return
 
         run_settings = AppSettings(
             ollama=self.settings.ollama.model_copy(),
@@ -631,8 +736,7 @@ class AITestingScreen(QWidget):
             env = self._projects[p_idx].environments[e_idx]
             hosts = list(env.allowed_hosts)
             # The built-in demo server is always allowed, but only that exact server (host:port).
-            if self._demo_server is not None and url.startswith(self._demo_server.base_url):
-                demo_host = url.split("//", 1)[-1].split("/", 1)[0]
+            if demo_host := self._demo_host_for(url):
                 hosts.append(demo_host)
             run_settings.execution.allowed_hosts = list(dict.fromkeys(hosts))
             run_settings.execution.allowed_asset_hosts = list(
@@ -657,10 +761,6 @@ class AITestingScreen(QWidget):
         self.assertions_val.setText(f"0/{len(expected)}")
         self.duration_val.setText("0s")
         self.live_status_lbl.setText("Starting browser...")
-        self.start_btn.setEnabled(False)
-        self.pause_btn.setEnabled(True)
-        self.pause_btn.setText("Pause")
-        self.stop_btn.setEnabled(True)
 
         secrets: dict[str, str] = {}
         alias = self.cred_combo.currentData() or ""
@@ -773,7 +873,12 @@ class AITestingScreen(QWidget):
                             fallback_orchestrator=fallback,
                             prefer_expected_results=True,
                         )
-                        if self.db is not None and active_rec.id is not None:
+                        # A user-cancelled run says nothing about the recording's health.
+                        if (
+                            self.db is not None
+                            and active_rec.id is not None
+                            and rep.status != ExecutionStatus.CANCELLED
+                        ):
                             rec_svc = RecordingService(self.db)
                             rec_svc.record_result(
                                 active_rec.id,
@@ -834,6 +939,8 @@ class AITestingScreen(QWidget):
             if rep is not None:
                 self._signals.finished.emit(rep)
 
+        # Disable controls only now: any exception above (DB, keyring) must not leave the UI locked.
+        self._set_running(True)
         self._worker_thread = threading.Thread(target=worker, daemon=True)
         self._worker_thread.start()
 
@@ -862,7 +969,11 @@ class AITestingScreen(QWidget):
         elif etype == "status":
             self.live_status_lbl.setText(str(ev.get("text", "")))
         elif etype == "step":
-            self.timeline_list.addItem(QListWidgetItem(f"✓  {ev.get('step_number')}. {ev.get('label', '')}"))
+            ok = bool(ev.get("ok", True))
+            item = QListWidgetItem(f"{'✓' if ok else '✗'}  {ev.get('step_number')}. {ev.get('label', '')}")
+            if not ok:
+                item.setForeground(QBrush(QColor("#ef4444")))
+            self.timeline_list.addItem(item)
             self.timeline_list.scrollToBottom()
             self.actions_val.setText(str(ev.get("actions", 0)))
             self.assertions_val.setText(f"{ev.get('passed_goals', 0)}/{ev.get('total_goals', 0)}")
@@ -1063,6 +1174,9 @@ class AITestingScreen(QWidget):
             return
         if not self._ensure_host_allowed(url):
             return
+        if self._running:
+            QMessageBox.information(self, "Run in progress", "Stop the current run before recording.")
+            return
         run_settings = AppSettings(
             ollama=self.settings.ollama.model_copy(),
             execution=self.settings.execution.model_copy(),
@@ -1073,8 +1187,8 @@ class AITestingScreen(QWidget):
         if 0 <= p_idx < len(self._projects) and 0 <= e_idx < len(self._projects[p_idx].environments):
             env = self._projects[p_idx].environments[e_idx]
             hosts = list(env.allowed_hosts)
-            if self._demo_server is not None and url.startswith(self._demo_server.base_url):
-                hosts.append(url.split("//", 1)[-1].split("/", 1)[0])
+            if demo_host := self._demo_host_for(url):
+                hosts.append(demo_host)
             run_settings.execution.allowed_hosts = list(dict.fromkeys(hosts))
             run_settings.execution.allowed_asset_hosts = list(
                 dict.fromkeys([*self.settings.execution.allowed_asset_hosts, *env.allowed_asset_hosts])
@@ -1089,6 +1203,7 @@ class AITestingScreen(QWidget):
         recorder = ManualRecorder(
             settings=run_settings,
             on_step=lambda count: rec_signals.step_count.emit(count),
+            secrets=self._current_password_secrets(),
         )
 
         def rec_worker() -> None:
@@ -1253,9 +1368,9 @@ class AITestingScreen(QWidget):
             )
 
     def _on_finished(self, report: ExecutionReport) -> None:
-        self.start_btn.setEnabled(True)
-        self.pause_btn.setEnabled(False)
-        self.stop_btn.setEnabled(False)
+        self._set_running(False)
+        self._pause_event.clear()
+        self.log_bug_btn.setEnabled(True)
         self.actions_val.setText(str(report.total_actions))
         passed_g = sum(1 for g in report.goals if g.status.value == "Completed")
         self.assertions_val.setText(f"{passed_g}/{len(report.goals)}")
@@ -1331,6 +1446,7 @@ class AITestingScreen(QWidget):
         if not ok:
             return
         row = DefectService(self.db).create_from_report(self._last_report, title=title.strip() or default_title)
+        self.log_bug_btn.setEnabled(False)  # one defect per run; re-enabled by the next run
         QMessageBox.information(
             self,
             "Bug Logged",

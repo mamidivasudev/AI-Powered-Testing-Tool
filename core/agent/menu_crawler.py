@@ -27,10 +27,15 @@ _SKIP_MENU_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Phrases only: a bare "404"/"500" also appears in legitimate content ("$500 revenue", "500 patients").
 _PAGE_ERROR_RE = re.compile(
-    r"\b(404|500|internal server error|something went wrong|page not found|application error|uncaught)\b",
+    r"\b(internal server error|something went wrong|page not found|application error|uncaught \w*error"
+    r"|(?:http|error|status)\s*[:\-]?\s*(?:404|500|502|503)\b|(?:404|500|502|503)\s*[-:]?\s*(?:not found|server error|bad gateway|service unavailable))",
     re.IGNORECASE,
 )
+
+# Menu entries that end the session or mutate data, judged by their target URL as well as their label.
+_SKIP_HREF_RE = re.compile(r"(log\s*-?out|sign\s*-?out|signoff|delete|remove|destroy|purge)", re.IGNORECASE)
 
 _COLLECT_MENUS_JS = """
 () => {
@@ -122,7 +127,7 @@ class AuthenticatedMenuExplorer:
 
     @staticmethod
     def _is_safe_menu(label: str, href: str, base_host: str) -> bool:
-        if _SKIP_MENU_RE.search(label):
+        if _SKIP_MENU_RE.search(label) or _SKIP_HREF_RE.search(href):
             return False
         if href.startswith(("http://", "https://")):
             h = (urlsplit(href).hostname or "").lower()
@@ -143,7 +148,11 @@ class AuthenticatedMenuExplorer:
             return True, ""
         pw_loc = browser.page.locator('input[type="password"]:visible')
         if pw_loc.count() == 0:
-            return True, ""
+            # SPAs (React/Angular hash routers) render the login form after domcontentloaded.
+            try:
+                pw_loc.first.wait_for(state="visible", timeout=4000)
+            except Exception:  # noqa: BLE001
+                return True, ""
 
         user_loc = browser.page.locator(
             'input[type="email"]:visible, input[name*="user" i]:visible, input[name*="email" i]:visible, '
@@ -259,8 +268,10 @@ class AuthenticatedMenuExplorer:
                 total_actions=len(steps_log),
                 goals=goals,
                 steps=steps_log,
-                console_errors=list(browser.console_errors),
-                failed_requests=list(browser.failed_requests),
+                console_errors=[SafetyPolicyEngine.mask_secrets(c, secrets) for c in browser.console_errors],
+                failed_requests=[
+                    SafetyPolicyEngine.mask_secrets(r, secrets) for r in (*browser.failed_requests, *browser.http_errors)
+                ],
                 screenshots=[s for s in screenshots if s],
                 summary=summary,
             )
@@ -348,41 +359,72 @@ class AuthenticatedMenuExplorer:
                 g_id = f"M{idx}"
                 before_con = len(browser.console_errors)
                 before_net = len(browser.failed_requests)
+                before_http = len(browser.http_errors)
 
                 step_ok = True
                 detail = ""
                 try:
-                    loc = browser.page.locator(sel).first
-                    if loc.count() == 0 or not loc.is_visible():
-                        role_loc = browser.page.get_by_role(item.get("role", "link"), name=lbl).first  # type: ignore[arg-type]
-                        loc = role_loc
-                    loc.wait_for(state="visible", timeout=3500)
+                    def _resolve():  # type: ignore[no-untyped-def]
+                        # Re-resolve on every attempt: earlier navigation can make a stored locator stale.
+                        cand = browser.page.locator(sel).first
+                        if cand.count() == 0 or not cand.is_visible():
+                            cand = browser.page.get_by_role(item.get("role", "link"), name=lbl).first  # type: ignore[arg-type]
+                        cand.wait_for(state="visible", timeout=3500)
+                        return cand
+
+                    loc = _resolve()
                     browser._highlight_element(loc, f"Menu: {lbl[:18]}")
-                    loc.click(timeout=self.settings.execution.navigation_timeout_ms)
+                    try:
+                        loc.click(timeout=self.settings.execution.navigation_timeout_ms)
+                    except Exception:  # noqa: BLE001
+                        # A post-login modal / cookie banner may overlay the menu: dismiss once and retry.
+                        browser.page.keyboard.press("Escape")
+                        browser.page.wait_for_timeout(300)
+                        loc = _resolve()
+                        loc.click(timeout=self.settings.execution.navigation_timeout_ms)
                     try:
                         browser.page.wait_for_load_state("domcontentloaded", timeout=5000)
                     except Exception:  # noqa: BLE001
                         pass
                     browser.page.wait_for_timeout(600)
 
+                    # Close popups/new tabs a menu may have opened so `browser.page` stays the app page.
+                    ctx = browser._context
+                    if ctx is not None:
+                        for extra in ctx.pages[1:]:
+                            try:
+                                extra.close()
+                            except Exception:  # noqa: BLE001
+                                pass
+                    left_host = ""
+                    cur_host = (urlsplit(browser.page.url).hostname or "").lower()
+                    if base_host and cur_host and cur_host != base_host:
+                        left_host = cur_host
+                        browser.back()
+                        browser.page.wait_for_timeout(400)
+
                     info = browser.page.evaluate(_INSPECT_SCREEN_JS)
                     new_con = browser.console_errors[before_con:]
-                    new_net = [
-                        r
-                        for r in browser.failed_requests[before_net:]
-                        if (base_host and base_host in r) or " 40" in r or " 50" in r
-                    ]
+                    own_host = lambda s: bool(base_host) and base_host in s.lower()  # noqa: E731
+                    new_http = [r for r in browser.http_errors[before_http:] if own_host(r)]
+                    new_net = [r for r in browser.failed_requests[before_net:] if own_host(r)]
                     sample = str(info.get("sample", ""))
-                    if int(info.get("text_len", 0)) < 5:
+                    if left_host:
+                        step_ok = False
+                        detail = f"Menu navigated away from the application to '{left_host}'"
+                    elif int(info.get("text_len", 0)) < 5:
                         step_ok = False
                         detail = "Blank page rendered"
                     elif _PAGE_ERROR_RE.search(sample):
                         m = _PAGE_ERROR_RE.search(sample)
                         step_ok = False
                         detail = f"Error text on page ('{m.group(0)}')" if m else "Page error"
+                    elif new_http:
+                        step_ok = False
+                        detail = f"HTTP error: {new_http[0][:90]}"
                     elif new_net:
                         step_ok = False
-                        detail = f"Failed HTTP: {new_net[0][:90]}"
+                        detail = f"Failed request: {new_net[0][:90]}"
                     elif new_con and not any("ERR_FAILED" in c for c in new_con):
                         step_ok = False
                         detail = f"Console error: {new_con[0][:90]}"
@@ -444,6 +486,7 @@ class AuthenticatedMenuExplorer:
                         "step_number": rec.step_number,
                         "label": rec.result_summary,
                         "actions": len(steps_log),
+                        "ok": step_ok,
                         "passed_goals": clean_count,
                         "total_goals": len(goals),
                         "duration": round(time.monotonic() - t0, 1),

@@ -8,6 +8,9 @@ from pathlib import Path
 from config.settings import STORAGE_DIR
 
 
+BACKUP_TOP_LEVEL_FILES = frozenset({"recordonce.db", "projects.json"})
+
+
 class BackupService:
     """Create and restore ZIP backups of SQLite DB, projects.json, and reports."""
 
@@ -30,12 +33,28 @@ class BackupService:
     def restore_backup(self, src_zip: Path) -> list[str]:
         restored: list[str] = []
         self.storage_dir.mkdir(parents=True, exist_ok=True)
+        root = self.storage_dir.resolve()
         with zipfile.ZipFile(src_zip, "r") as zf:
-            for member in zf.namelist():
-                if ".." in Path(member).parts:
+            for info in zf.infolist():
+                member = info.filename
+                if info.is_dir() or not self._is_allowed_member(member):
                     continue
-                target = self.storage_dir / member
+                target = (root / member).resolve()
+                # Containment check: absolute paths / drive letters / symlink tricks must not escape storage.
+                if root != target and root not in target.parents:
+                    continue
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(zf.read(member))
+                target.write_bytes(zf.read(info))
                 restored.append(member)
         return restored
+
+    @staticmethod
+    def _is_allowed_member(member: str) -> bool:
+        """Only the artefacts export_backup() produces may be restored."""
+        norm = member.replace("\\", "/")
+        if norm.startswith("/") or ":" in norm.split("/", 1)[0] or ".." in norm.split("/"):
+            return False
+        if norm in BACKUP_TOP_LEVEL_FILES:
+            return True
+        parts = norm.split("/")
+        return len(parts) == 2 and parts[0] == "reports" and parts[1].startswith("report_") and parts[1].endswith(".json")
