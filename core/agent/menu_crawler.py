@@ -22,7 +22,8 @@ from core.models import (
 from core.safety.policy import SafetyPolicyEngine
 
 _SKIP_MENU_RE = re.compile(
-    r"\b(log\s*out|sign\s*out|logout|signout|exit|delete|remove|drop|truncate|destroy|purge|deactivate|terminate|reset)\b",
+    r"^\s*(\d+|next(\s+page)?|prev(ious)?(\s+page)?|first|last)\s*$"
+    r"|\b(log\s*out|sign\s*out|logout|signout|exit|delete|remove|drop|truncate|destroy|purge|deactivate|terminate|reset)\b",
     re.IGNORECASE,
 )
 
@@ -361,7 +362,11 @@ class AuthenticatedMenuExplorer:
 
                     info = browser.page.evaluate(_INSPECT_SCREEN_JS)
                     new_con = browser.console_errors[before_con:]
-                    new_net = browser.failed_requests[before_net:]
+                    new_net = [
+                        r
+                        for r in browser.failed_requests[before_net:]
+                        if (base_host and base_host in r) or " 40" in r or " 50" in r
+                    ]
                     sample = str(info.get("sample", ""))
                     if int(info.get("text_len", 0)) < 5:
                         step_ok = False
@@ -373,7 +378,7 @@ class AuthenticatedMenuExplorer:
                     elif new_net:
                         step_ok = False
                         detail = f"Failed HTTP: {new_net[0][:90]}"
-                    elif new_con:
+                    elif new_con and not any("ERR_FAILED" in c for c in new_con):
                         step_ok = False
                         detail = f"Console error: {new_con[0][:90]}"
                     else:
@@ -383,15 +388,18 @@ class AuthenticatedMenuExplorer:
                             f"{info.get('inputs', 0)} inputs, {info.get('buttons', 0)} buttons)"
                         )
 
-                    # Discover newly revealed tabs/submenus on this screen
+                    # Discover newly revealed sub-tabs on this screen and visit them right away (depth-first)
                     more = browser.page.evaluate(_COLLECT_MENUS_JS) or []
+                    sub_items: list[dict[str, str]] = []
                     for sub in more:
                         slbl = str(sub.get("label", "")).strip()
                         shref = str(sub.get("href", "")).strip()
                         skey = f"{slbl.lower()}|{shref}"
                         if skey not in visited_keys and self._is_safe_menu(slbl, shref, base_host):
                             visited_keys.add(skey)
-                            queue.append(sub)
+                            sub_items.append(sub)
+                    if sub_items:
+                        queue[idx:idx] = sub_items
                 except Exception as exc:  # noqa: BLE001
                     step_ok = False
                     detail = str(exc).splitlines()[0][:120]
