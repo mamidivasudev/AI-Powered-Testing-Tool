@@ -363,6 +363,7 @@ class AgentOrchestrator:
                     report.failure_analysis = analysis.model_dump()
                 except Exception:  # noqa: BLE001
                     pass
+            REPORTS_DIR.mkdir(parents=True, exist_ok=True)
             out_path = REPORTS_DIR / f"report_{run_id}.json"
             out_path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
             return report

@@ -517,6 +517,7 @@ class ReplayEngine:
                     rep.failure_analysis = FailureAnalyzer().analyze(rep, use_ai=False).model_dump()
                 except Exception:  # noqa: BLE001
                     pass
+            REPORTS_DIR.mkdir(parents=True, exist_ok=True)
             (REPORTS_DIR / f"report_{run_id}.json").write_text(
                 rep.model_dump_json(indent=2), encoding="utf-8"
             )

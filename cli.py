@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from config.settings import AppSettings
 from core.agent.orchestrator import AgentOrchestrator
@@ -37,17 +39,74 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--cred-alias", default="")
         sp.add_argument("--dataset", default="")
         sp.add_argument("--junit", action="store_true")
+
+    ex = sub.add_parser("explore", help="Log in and smoke-test every safe menu/tab (Auto Explore Menus)")
+    ex.add_argument("--url", required=True, help="Login or start URL of the application")
+    ex.add_argument("--cred-alias", default="", help="Saved keyring credential alias")
+    ex.add_argument(
+        "--allow-host", action="append", default=[],
+        help="Extra allowed host (repeatable). The --url host:port is always allowed.",
+    )
+    ex.add_argument("--max-menus", type=int, default=0, help="Max menus/tabs to visit (default: settings value)")
+    ex.add_argument("--browser", choices=["chromium", "firefox", "webkit"], default="chromium")
+    ex.add_argument("--headed", action="store_true", help="Show the browser (default is headless)")
+    ex.add_argument("--env", default="Local")
+    ex.add_argument("--junit", action="store_true")
     return p
+
+
+def run_explore(args: argparse.Namespace, settings: AppSettings, db: DatabaseManager) -> int:
+    """CI entry point for Auto Explore Menus. Credentials: --cred-alias, else RECORDONCE_USERNAME/PASSWORD."""
+    from core.agent.menu_crawler import AuthenticatedMenuExplorer
+
+    parts = urlsplit(args.url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        print(f"Invalid --url: {args.url}", file=sys.stderr)
+        return 2
+    try:
+        target = f"{parts.hostname}:{parts.port}" if parts.port else parts.hostname
+    except ValueError:
+        print(f"Invalid port in --url: {args.url}", file=sys.stderr)
+        return 2
+    settings.execution.headless = not args.headed
+    settings.execution.allowed_hosts = list(dict.fromkeys([target, *args.allow_host]))
+    settings.execution.replay_step_delay_sec = 0.0
+    if args.max_menus > 0:
+        settings.execution.max_actions = args.max_menus
+
+    username = os.getenv("RECORDONCE_USERNAME", "")
+    password = os.getenv("RECORDONCE_PASSWORD", "")
+    if args.cred_alias:
+        sec = CredentialManager(db).get_secrets_for_alias(args.cred_alias)
+        username = sec.get("TEST_USERNAME", username)
+        password = sec.get("TEST_PASSWORD", password)
+
+    report = AuthenticatedMenuExplorer(settings).run(
+        url=args.url,
+        username=username,
+        password=password,
+        environment_name=args.env,
+        event_callback=lambda ev: print(ev["text"]) if ev.get("type") == "log" else None,
+    )
+    db.save_execution_report(report, project_name=report.project_name, environment_name=args.env, test_case_id=None)
+    if args.junit:
+        print(f"JUnit XML written to: {ReportExporter().export_junit_xml([report])}")
+    print(f"[{report.status.value}] {report.run_id} ({report.mode}) - {report.summary}")
+    for g in report.goals:
+        print(f"  {'OK  ' if g.status.value == 'Completed' else 'FAIL'} {g.description}: {g.actual_result}")
+    return 0 if report.status == ExecutionStatus.PASS else 1
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     settings = AppSettings()
-    settings.execution.headless = bool(args.headless)
+    settings.execution.headless = bool(getattr(args, "headless", True))
     settings.execution.browser_type = args.browser
     settings.ensure_storage_dirs()
 
     db = DatabaseManager()
+    if args.command == "explore":
+        return run_explore(args, settings, db)
     secrets = CredentialManager(db).get_secrets_for_alias(args.cred_alias) if args.cred_alias else {}
     orch = AgentOrchestrator(settings=settings)
     exporter = ReportExporter()

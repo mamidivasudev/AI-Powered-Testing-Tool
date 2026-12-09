@@ -23,6 +23,22 @@ Record & Replay CLI: `--mode auto|ai|replay`, `--record-url <url>`, `--recording
 Optional extras (LangGraph experiment): `pip install -r requirements-advanced.txt`.
 Tests: `python -m pytest` (or just `pytest`; `pytest.ini` sets the path). Tests use a temporary storage folder.
 
+## Auto Explore Menus (smoke test every menu & tab)
+Logs in (if credentials are given), then visits every safe menu, sidebar entry and sub-tab depth-first and flags blank pages,
+error pages, HTTP 4xx/5xx from the app's own API, failed requests and console errors. Logout/delete/reset-style entries
+and links to other hosts are skipped. Each run is saved to **History** and a failed run can be logged as a defect.
+
+* **Desktop:** AI Test Assistant -> **Auto Explore Menus** (uses the User/Pass fields or the saved credential, the selected
+  environment's allowed hosts and read-only rules, and the optional session name).
+* **CI / command line:**
+  ```
+  set RECORDONCE_USERNAME=qa_user
+  set RECORDONCE_PASSWORD=...        (or: --cred-alias <keyring alias>)
+  python cli.py explore --url https://qa.example.com/login --max-menus 30 --junit
+  ```
+  Only the `--url` host is allowed (add more with `--allow-host`). Exit code `0` = every menu loaded cleanly, `1` = issues found,
+  `2` = bad arguments. Passwords are never passed on the command line.
+
 ## How results are decided
 * **PASS** needs at least one *predefined* expected result that was verified after real page changes.
 * Expected-result syntax (separate several with `|`): plain text = page text contains it,
