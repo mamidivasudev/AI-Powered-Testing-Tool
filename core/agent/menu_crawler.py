@@ -1,0 +1,458 @@
+"""Authenticated Full-App Menu & Tab Smoke Tester."""
+
+from __future__ import annotations
+
+import re
+import threading
+import time
+from datetime import datetime
+from typing import Any, Callable
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+from config.settings import AppSettings, REPORTS_DIR, SCREENSHOTS_DIR, STORAGE_DIR
+from core.browser.engine import BrowserEngine
+from core.models import (
+    ExecutionReport,
+    ExecutionStatus,
+    ExecutionStepRecord,
+    Goal,
+    GoalStatus,
+)
+from core.safety.policy import SafetyPolicyEngine
+
+_SKIP_MENU_RE = re.compile(
+    r"\b(log\s*out|sign\s*out|logout|signout|exit|delete|remove|drop|truncate|destroy|purge|deactivate|terminate|reset)\b",
+    re.IGNORECASE,
+)
+
+_PAGE_ERROR_RE = re.compile(
+    r"\b(404|500|internal server error|something went wrong|page not found|application error|uncaught)\b",
+    re.IGNORECASE,
+)
+
+_COLLECT_MENUS_JS = """
+() => {
+  function cssPath(el) {
+    const parts = [];
+    let cur = el;
+    while (cur && cur.nodeType === 1 && cur.tagName.toLowerCase() !== 'html') {
+      if (cur.id && /^[a-zA-Z_][\\w-]*$/.test(cur.id)) {
+        parts.unshift('#' + cur.id);
+        break;
+      }
+      let idx = 1;
+      let sib = cur.previousElementSibling;
+      while (sib) {
+        if (sib.tagName === cur.tagName) idx++;
+        sib = sib.previousElementSibling;
+      }
+      parts.unshift(cur.tagName.toLowerCase() + ':nth-of-type(' + idx + ')');
+      cur = cur.parentElement;
+    }
+    return parts.join(' > ');
+  }
+
+  const selectors = [
+    'nav a', 'nav button',
+    'aside a', 'aside button',
+    '[role="navigation"] a', '[role="navigation"] button',
+    '[role="menuitem"]', '[role="tab"]',
+    '.sidebar a', '.sidebar button',
+    'app-sidebar a', 'app-sidebar button',
+    '.nav-link', '.p-menuitem-link', '.p-tabview-nav-link'
+  ].join(', ');
+
+  const seen = new Set();
+  const out = [];
+  for (const el of document.querySelectorAll(selectors)) {
+    const rect = el.getBoundingClientRect();
+    const cs = window.getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || rect.width <= 1 || rect.height <= 1) continue;
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+    const label = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('title') || '').trim().replace(/\\s+/g, ' ');
+    if (!label || label.length > 60) continue;
+    const href = el.getAttribute('href') || '';
+    const key = label.toLowerCase() + '|' + href;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      label,
+      href,
+      tag: el.tagName.toLowerCase(),
+      role: el.getAttribute('role') || (el.tagName.toLowerCase() === 'a' ? 'link' : 'button'),
+      selector: cssPath(el),
+    });
+  }
+  return out;
+}
+"""
+
+_INSPECT_SCREEN_JS = """
+() => {
+  const h = document.querySelector('h1, h2, .page-title, [class*="title"]');
+  const heading = h ? (h.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 80) : '';
+  const bodyText = (document.body ? document.body.innerText : '').trim();
+  const tables = document.querySelectorAll('table').length;
+  const inputs = document.querySelectorAll('input, select, textarea').length;
+  const buttons = document.querySelectorAll('button').length;
+  return {
+    title: document.title || '',
+    heading,
+    text_len: bodyText.length,
+    sample: bodyText.slice(0, 600),
+    tables,
+    inputs,
+    buttons,
+  };
+}
+"""
+
+
+class AuthenticatedMenuExplorer:
+    """Logs in (if credentials are supplied) and visits every safe menu/tab to verify health."""
+
+    def __init__(self, settings: AppSettings | None = None) -> None:
+        self.settings = settings or AppSettings()
+
+    @staticmethod
+    def _is_safe_menu(label: str, href: str, base_host: str) -> bool:
+        if _SKIP_MENU_RE.search(label):
+            return False
+        if href.startswith(("http://", "https://")):
+            h = (urlsplit(href).hostname or "").lower()
+            if h and base_host and h != base_host:
+                return False
+        return True
+
+    def _try_auto_login(
+        self,
+        browser: BrowserEngine,
+        username: str,
+        password: str,
+        secrets: dict[str, str],
+        log_fn: Callable[[str], None],
+    ) -> tuple[bool, str]:
+        """Fill visible login form if username/password are provided and a password field exists."""
+        if not username and not password:
+            return True, ""
+        pw_loc = browser.page.locator('input[type="password"]:visible')
+        if pw_loc.count() == 0:
+            return True, ""
+
+        user_loc = browser.page.locator(
+            'input[type="email"]:visible, input[name*="user" i]:visible, input[name*="email" i]:visible, '
+            'input[id*="user" i]:visible, input[id*="email" i]:visible, input[type="text"]:visible'
+        )
+        if username and user_loc.count() > 0:
+            browser._highlight_element(user_loc.first, "Fill User")
+            user_loc.first.fill(username, timeout=self.settings.execution.action_timeout_ms)
+            log_fn(f"[EXPLORE] Filled username ({SafetyPolicyEngine.mask_secrets(username, secrets)})")
+
+        if password:
+            browser._highlight_element(pw_loc.first, "Fill Pass")
+            pw_loc.first.fill(password, timeout=self.settings.execution.action_timeout_ms)
+            log_fn("[EXPLORE] Filled password (***)")
+
+        submit_loc = browser.page.locator(
+            'button[type="submit"]:visible, input[type="submit"]:visible, '
+            'button:has-text("Login"):visible, button:has-text("Log in"):visible, button:has-text("Sign in"):visible'
+        )
+        if submit_loc.count() > 0:
+            browser._highlight_element(submit_loc.first, "Login")
+            submit_loc.first.click(timeout=self.settings.execution.navigation_timeout_ms)
+        else:
+            browser.page.keyboard.press("Enter")
+
+        try:
+            browser.page.wait_for_load_state("domcontentloaded", timeout=self.settings.execution.navigation_timeout_ms)
+            browser.page.wait_for_load_state("networkidle", timeout=5000)
+        except Exception:  # noqa: BLE001
+            pass
+        browser.page.wait_for_timeout(1200)
+
+        # Check if login stayed on password page with an error
+        if browser.page.locator('input[type="password"]:visible').count() > 0:
+            body = ""
+            try:
+                body = browser.page.inner_text("body")[:500].lower()
+            except Exception:  # noqa: BLE001
+                pass
+            if any(w in body for w in ("incorrect", "invalid", "wrong", "failed")):
+                return False, "Auto-login failed: invalid username or password."
+        return True, ""
+
+    def run(
+        self,
+        url: str,
+        username: str = "",
+        password: str = "",
+        project_name: str = "Default",
+        environment_name: str = "Local",
+        session_name: str | None = None,
+        stop_event: threading.Event | None = None,
+        pause_event: threading.Event | None = None,
+        event_callback: Callable[[dict[str, Any]], None] | None = None,
+    ) -> ExecutionReport:
+        run_id = uuid4().hex[:12]
+        started_at = datetime.now().isoformat(timespec="seconds")
+        t0 = time.monotonic()
+        stop_ev = stop_event or threading.Event()
+        pause_ev = pause_event or threading.Event()
+        secrets = {k: v for k, v in {"TEST_USERNAME": username, "TEST_PASSWORD": password}.items() if v}
+
+        def emit(ev: dict[str, Any]) -> None:
+            if event_callback:
+                event_callback(ev)
+
+        def log(msg: str) -> None:
+            emit({"type": "log", "text": SafetyPolicyEngine.mask_secrets(msg, secrets)})
+
+        safety = SafetyPolicyEngine(self.settings.execution)
+        safety.pin_target(url)
+        nav_dec = safety.validate_url(url)
+        if not nav_dec.allowed:
+            return ExecutionReport(
+                run_id=run_id,
+                project_name=project_name,
+                environment_name=environment_name,
+                objective=f"Auto Explore all menus & tabs on {url}",
+                url=url,
+                status=ExecutionStatus.BLOCKED,
+                mode="ai",
+                started_at=started_at,
+                ended_at=datetime.now().isoformat(timespec="seconds"),
+                summary=nav_dec.reason,
+            )
+
+        state_path = (STORAGE_DIR / "sessions" / f"{session_name}.json") if session_name else None
+        browser = BrowserEngine(
+            config=self.settings.execution,
+            request_validator=lambda req_url, method, is_nav: safety.validate_network_request(req_url, method, is_nav).allowed,
+            storage_state_path=state_path if (state_path and state_path.exists()) else None,
+        )
+        steps_log: list[ExecutionStepRecord] = []
+        goals: list[Goal] = []
+        screenshots: list[str] = []
+        base_host = (urlsplit(url).hostname or "").lower()
+        max_menus = max(5, self.settings.execution.max_actions)
+
+        def build_report(status: ExecutionStatus, summary: str) -> ExecutionReport:
+            rep = ExecutionReport(
+                run_id=run_id,
+                project_name=project_name,
+                environment_name=environment_name,
+                browser=self.settings.execution.browser_type,
+                objective=f"Auto Explore all menus & tabs on {url}",
+                url=url,
+                status=status,
+                mode="ai",
+                started_at=started_at,
+                ended_at=datetime.now().isoformat(timespec="seconds"),
+                duration_seconds=round(time.monotonic() - t0, 2),
+                total_actions=len(steps_log),
+                goals=goals,
+                steps=steps_log,
+                console_errors=list(browser.console_errors),
+                failed_requests=list(browser.failed_requests),
+                screenshots=[s for s in screenshots if s],
+                summary=summary,
+            )
+            REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+            (REPORTS_DIR / f"report_{run_id}.json").write_text(rep.model_dump_json(indent=2), encoding="utf-8")
+            return rep
+
+        try:
+            browser.start()
+            log(f"[EXPLORE] Browser started. Navigating to {url}")
+            emit({"type": "timeline", "text": "Explore browser launched", "status": "done"})
+            browser.navigate(url)
+
+            ok_login, login_err = self._try_auto_login(browser, username, password, secrets, log)
+            live_shot = browser.screenshot(SCREENSHOTS_DIR / f"{run_id}_live.png")
+            if live_shot:
+                screenshots.append(live_shot)
+            if not ok_login:
+                shot = browser.screenshot(SCREENSHOTS_DIR / f"{run_id}_fail.png")
+                if shot:
+                    screenshots.append(shot)
+                return build_report(ExecutionStatus.FAIL, login_err)
+
+            if username and password:
+                rec = ExecutionStepRecord(
+                    step_number=1,
+                    phase="ACT",
+                    tool_name="login",
+                    result_summary=f"[EXPLORE] Logged in -> {browser.page.url}",
+                    status="OK",
+                    source="ai",
+                    url=browser.page.url,
+                )
+                steps_log.append(rec)
+                emit(
+                    {
+                        "type": "step",
+                        "step_number": 1,
+                        "label": rec.result_summary,
+                        "actions": len(steps_log),
+                        "passed_goals": 0,
+                        "total_goals": 0,
+                        "duration": round(time.monotonic() - t0, 1),
+                        "screenshot": live_shot,
+                        "url": browser.page.url,
+                    }
+                )
+
+            # Discover post-login menus & tabs
+            candidates = browser.page.evaluate(_COLLECT_MENUS_JS) or []
+            queue: list[dict[str, str]] = []
+            visited_keys: set[str] = set()
+            for item in candidates:
+                lbl = str(item.get("label", "")).strip()
+                href = str(item.get("href", "")).strip()
+                if not self._is_safe_menu(lbl, href, base_host):
+                    continue
+                key = f"{lbl.lower()}|{href}"
+                if key not in visited_keys:
+                    visited_keys.add(key)
+                    queue.append(item)
+
+            if not queue:
+                shot = browser.screenshot(SCREENSHOTS_DIR / f"{run_id}_incomplete.png")
+                if shot:
+                    screenshots.append(shot)
+                return build_report(ExecutionStatus.INCOMPLETE, "No clickable menus or tabs found after login.")
+
+            log(f"[EXPLORE] Found {len(queue)} menu/tab item(s). Visiting up to {max_menus}...")
+            idx = 0
+            clean_count = 0
+            err_count = 0
+            while idx < len(queue) and len(steps_log) < max_menus:
+                if pause_ev.is_set() and not stop_ev.is_set():
+                    emit({"type": "status", "text": "Explore paused..."})
+                    while pause_ev.is_set() and not stop_ev.is_set():
+                        time.sleep(0.2)
+                if stop_ev.is_set():
+                    return build_report(ExecutionStatus.CANCELLED, "Cancelled by user")
+
+                item = queue[idx]
+                idx += 1
+                lbl = item["label"]
+                sel = item["selector"]
+                g_id = f"M{idx}"
+                before_con = len(browser.console_errors)
+                before_net = len(browser.failed_requests)
+
+                step_ok = True
+                detail = ""
+                try:
+                    loc = browser.page.locator(sel).first
+                    if loc.count() == 0 or not loc.is_visible():
+                        role_loc = browser.page.get_by_role(item.get("role", "link"), name=lbl).first  # type: ignore[arg-type]
+                        loc = role_loc
+                    loc.wait_for(state="visible", timeout=3500)
+                    browser._highlight_element(loc, f"Menu: {lbl[:18]}")
+                    loc.click(timeout=self.settings.execution.navigation_timeout_ms)
+                    try:
+                        browser.page.wait_for_load_state("domcontentloaded", timeout=5000)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    browser.page.wait_for_timeout(600)
+
+                    info = browser.page.evaluate(_INSPECT_SCREEN_JS)
+                    new_con = browser.console_errors[before_con:]
+                    new_net = browser.failed_requests[before_net:]
+                    sample = str(info.get("sample", ""))
+                    if int(info.get("text_len", 0)) < 5:
+                        step_ok = False
+                        detail = "Blank page rendered"
+                    elif _PAGE_ERROR_RE.search(sample):
+                        m = _PAGE_ERROR_RE.search(sample)
+                        step_ok = False
+                        detail = f"Error text on page ('{m.group(0)}')" if m else "Page error"
+                    elif new_net:
+                        step_ok = False
+                        detail = f"Failed HTTP: {new_net[0][:90]}"
+                    elif new_con:
+                        step_ok = False
+                        detail = f"Console error: {new_con[0][:90]}"
+                    else:
+                        head = info.get("heading") or info.get("title") or browser.page.url
+                        detail = (
+                            f"{head} ({info.get('tables', 0)} tables, "
+                            f"{info.get('inputs', 0)} inputs, {info.get('buttons', 0)} buttons)"
+                        )
+
+                    # Discover newly revealed tabs/submenus on this screen
+                    more = browser.page.evaluate(_COLLECT_MENUS_JS) or []
+                    for sub in more:
+                        slbl = str(sub.get("label", "")).strip()
+                        shref = str(sub.get("href", "")).strip()
+                        skey = f"{slbl.lower()}|{shref}"
+                        if skey not in visited_keys and self._is_safe_menu(slbl, shref, base_host):
+                            visited_keys.add(skey)
+                            queue.append(sub)
+                except Exception as exc:  # noqa: BLE001
+                    step_ok = False
+                    detail = str(exc).splitlines()[0][:120]
+
+                if step_ok:
+                    clean_count += 1
+                else:
+                    err_count += 1
+
+                goals.append(
+                    Goal(
+                        goal_id=g_id,
+                        description=f"Open menu/tab '{lbl}'",
+                        expected_result=f"'{lbl}' loads cleanly",
+                        actual_result=detail,
+                        status=GoalStatus.COMPLETED if step_ok else GoalStatus.FAILED,
+                    )
+                )
+                rec = ExecutionStepRecord(
+                    step_number=len(steps_log) + 1,
+                    phase="ACT",
+                    tool_name="click",
+                    arguments={"menu": lbl, "locator": sel},
+                    result_summary=f"[EXPLORE] {lbl} -> {detail}",
+                    status="OK" if step_ok else "ERROR",
+                    source="ai",
+                    url=browser.page.url,
+                )
+                steps_log.append(rec)
+                log(f"Step {rec.step_number}: {rec.result_summary}")
+                live_shot = browser.screenshot(SCREENSHOTS_DIR / f"{run_id}_live.png")
+                if live_shot:
+                    screenshots.append(live_shot)
+                emit(
+                    {
+                        "type": "step",
+                        "step_number": rec.step_number,
+                        "label": rec.result_summary,
+                        "actions": len(steps_log),
+                        "passed_goals": clean_count,
+                        "total_goals": len(goals),
+                        "duration": round(time.monotonic() - t0, 1),
+                        "screenshot": live_shot,
+                        "url": browser.page.url,
+                    }
+                )
+                if self.settings.execution.replay_step_delay_sec > 0 and not stop_ev.is_set():
+                    stop_ev.wait(self.settings.execution.replay_step_delay_sec)
+
+            final_status = ExecutionStatus.PASS if err_count == 0 else ExecutionStatus.FAIL
+            end_shot = browser.screenshot(
+                SCREENSHOTS_DIR / f"{run_id}_{'pass' if final_status == ExecutionStatus.PASS else 'fail'}.png"
+            )
+            if end_shot:
+                screenshots.append(end_shot)
+            summary = f"Explored {len(goals)} menu(s)/tab(s): {clean_count} clean, {err_count} with issues."
+            return build_report(final_status, summary)
+        except Exception as exc:  # noqa: BLE001
+            shot = browser.screenshot(SCREENSHOTS_DIR / f"{run_id}_fail.png")
+            if shot:
+                screenshots.append(shot)
+            return build_report(ExecutionStatus.ERROR, f"Explore error: {exc}")
+        finally:
+            browser.close()

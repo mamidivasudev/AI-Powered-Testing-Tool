@@ -129,8 +129,9 @@ class AITestingScreen(QWidget):
         discover_btn.setObjectName("SecondaryButton")
         discover_btn.clicked.connect(self._discover_app)
 
-        explore_btn = QPushButton(" Exploratory")
+        explore_btn = QPushButton(" Auto Explore Menus")
         explore_btn.setObjectName("SecondaryButton")
+        explore_btn.setToolTip("Log in automatically and visit every menu & tab to check for errors")
         explore_btn.clicked.connect(self._run_exploratory)
 
         preset_btn = QPushButton(" Load Local Preset")
@@ -496,14 +497,74 @@ class AITestingScreen(QWidget):
         if not url:
             QMessageBox.warning(self, "Missing URL", "Enter an Application URL first.")
             return
-        from core.agent.exploratory import ExploratoryRunner
+        if not self._ensure_host_allowed(url):
+            return
+        from core.agent.menu_crawler import AuthenticatedMenuExplorer
 
-        try:
-            findings = ExploratoryRunner(self.settings).explore(url, objective=self.objective_input.toPlainText().strip(), max_pages=3)
-            msg = "\n".join(f"- [{f.verification_status}] {f.description}" for f in findings) or "No runtime errors detected."
-            QMessageBox.information(self, "Exploratory Findings", msg)
-        except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(self, "Exploratory Error", str(exc))
+        run_settings = AppSettings(
+            ollama=self.settings.ollama.model_copy(),
+            execution=self.settings.execution.model_copy(),
+        )
+        run_settings.execution.headless = self.headless_chk.isChecked()
+        p_idx = self.project_combo.currentIndex()
+        e_idx = self.env_combo.currentIndex()
+        project_name = self._active_project or "Default"
+        env_name = self._active_env or "Local"
+        if 0 <= p_idx < len(self._projects) and 0 <= e_idx < len(self._projects[p_idx].environments):
+            env = self._projects[p_idx].environments[e_idx]
+            hosts = list(env.allowed_hosts)
+            if self._demo_server is not None and url.startswith(self._demo_server.base_url):
+                hosts.append(url.split("//", 1)[-1].split("/", 1)[0])
+            run_settings.execution.allowed_hosts = list(dict.fromkeys(hosts))
+            run_settings.execution.allowed_asset_hosts = list(
+                dict.fromkeys([*self.settings.execution.allowed_asset_hosts, *env.allowed_asset_hosts])
+            )
+            project_name = self._projects[p_idx].name
+            env_name = env.name
+
+        username = self.user_input.text()
+        password = self.pass_input.text()
+        alias = self.cred_combo.currentData() or ""
+        if alias and self.cred_mgr is not None:
+            try:
+                sec = self.cred_mgr.get_secrets_for_alias(alias)
+                username = sec.get("TEST_USERNAME", username)
+                password = sec.get("TEST_PASSWORD", password)
+            except Exception as exc:  # noqa: BLE001
+                QMessageBox.warning(self, "Credential error", f"Could not read '{alias}' from keyring: {exc}")
+
+        session_name = self.session_input.text().strip() or None
+        self._stop_event.clear()
+        self._pause_event.clear()
+        self._last_report = None
+        self.bug_card.setVisible(False)
+        self.timeline_list.clear()
+        self.logs_box.clear()
+        self.actions_val.setText("0")
+        self.assertions_val.setText("0/0")
+        self.duration_val.setText("0s")
+        self.live_status_lbl.setText("Starting Auto Explore Menus...")
+        self.start_btn.setEnabled(False)
+        self.pause_btn.setEnabled(True)
+        self.pause_btn.setText("Pause")
+        self.stop_btn.setEnabled(True)
+
+        def worker() -> None:
+            report = AuthenticatedMenuExplorer(run_settings).run(
+                url=url,
+                username=username,
+                password=password,
+                project_name=project_name,
+                environment_name=env_name,
+                session_name=session_name,
+                stop_event=self._stop_event,
+                pause_event=self._pause_event,
+                event_callback=self._signals.event.emit,
+            )
+            self._signals.finished.emit(report)
+
+        self._worker_thread = threading.Thread(target=worker, daemon=True)
+        self._worker_thread.start()
 
     def _preview_plan(self) -> None:
         expected = [e.strip() for e in self.expected_input.text().split("|") if e.strip()]
