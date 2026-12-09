@@ -56,11 +56,15 @@ _COLLECT_MENUS_JS = """
 
   const selectors = [
     'nav a', 'nav button',
+    'header a', 'header button',
     'aside a', 'aside button',
     '[role="navigation"] a', '[role="navigation"] button',
     '[role="menuitem"]', '[role="tab"]',
     '.sidebar a', '.sidebar button',
     'app-sidebar a', 'app-sidebar button',
+    '[class*="sidebar"] a', '[class*="sidebar"] button',
+    '[class*="menu"] a', '[class*="nav"] a',
+    'a[href^="#/"]',
     '.nav-link', '.p-menuitem-link', '.p-tabview-nav-link'
   ].join(', ');
 
@@ -172,7 +176,7 @@ class AuthenticatedMenuExplorer:
             pass
         browser.page.wait_for_timeout(1200)
 
-        # Check if login stayed on password page with an error
+        # Check if login stayed on password page
         if browser.page.locator('input[type="password"]:visible').count() > 0:
             body = ""
             try:
@@ -181,6 +185,7 @@ class AuthenticatedMenuExplorer:
                 pass
             if any(w in body for w in ("incorrect", "invalid", "wrong", "failed")):
                 return False, "Auto-login failed: invalid username or password."
+            return False, "Auto-login did not leave the login page (check credentials or blocked scripts/APIs like reCAPTCHA)."
         return True, ""
 
     def run(
