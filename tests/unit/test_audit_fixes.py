@@ -295,3 +295,49 @@ def test_sync_with_db_clears_deleted_active_test_case() -> None:
         assert ai.rec_badge.text() == "Recording: none"
     finally:
         win.close()
+
+
+# --------------------------------------------------------------------------- suite environment scoping
+def test_suite_run_applies_environment_safety_rules() -> None:
+    from config.settings import AppSettings
+    from services.projects.store import EnvironmentProfile
+    from ui.screens.test_management import TestSuitesScreen
+
+    settings = AppSettings()
+    settings.execution.allow_destructive = True
+    env = EnvironmentProfile(
+        name="Production",
+        allowed_hosts=["prod.example.com"],
+        allowed_asset_hosts=["cdn.example.com"],
+        read_only=True,
+        allow_destructive=True,  # ignored: read-only wins
+        require_approval_for_sensitive=True,
+    )
+    TestSuitesScreen._apply_environment(settings, env, ["extra.example.com"])
+    ex = settings.execution
+    assert ex.allowed_hosts == ["prod.example.com", "extra.example.com"]  # global hosts are not inherited
+    assert "cdn.example.com" in ex.allowed_asset_hosts
+    assert ex.read_only and not ex.allow_destructive and ex.require_approval_for_sensitive
+
+
+def test_suite_screen_lists_environments_and_resolves_selection(tmp_path: Path) -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from database.repositories.db import DatabaseManager
+    from ui.screens.test_management import TestSuitesScreen
+
+    _ = QApplication.instance() or QApplication([])
+    store = ProjectStore(path=tmp_path / "projects.json")
+    scr = TestSuitesScreen(DatabaseManager(db_path=tmp_path / "s.db"), project_store=store)
+    try:
+        scr.refresh()
+        assert scr.run_env_combo.count() == 1 + len(store.load()[0].environments)
+        assert scr._selected_environment() is None
+        scr.run_env_combo.setCurrentIndex(scr.run_env_combo.findText("Hospital Management / Production"))
+        proj, env = scr._selected_environment()  # type: ignore[misc]
+        assert proj == "Hospital Management" and env.read_only
+        scr.refresh()  # selection survives a refresh
+        assert scr.run_env_combo.currentText().endswith("Production")
+    finally:
+        scr.close()

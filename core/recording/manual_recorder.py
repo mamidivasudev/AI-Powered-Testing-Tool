@@ -230,6 +230,7 @@ class ManualRecorder:
         self.paused = False
         self.blocked_navigations: list[str] = []
         self._last_url = ""
+        self._active_tab = 0
 
     @property
     def step_count(self) -> int:
@@ -250,7 +251,8 @@ class ManualRecorder:
             self.browser.start()
             assert self.browser._context is not None
             self.browser._context.add_init_script(_RECORDER_INIT_SCRIPT)
-            self.browser.page.expose_binding("__recordOnceEvent", self._on_js_event)
+            # Context-level so popups / target=_blank tabs are recorded too (their events carry the source page).
+            self.browser._context.expose_binding("__recordOnceEvent", self._on_js_event)
             self.browser.navigate(url)
             self._last_url = self.browser.page.url
         except Exception:
@@ -264,7 +266,18 @@ class ManualRecorder:
             self.blocked_navigations.append(req_url)
         return dec.allowed
 
-    def _on_js_event(self, _source: Any, payload: dict[str, Any]) -> None:
+    def _tab_index_of(self, source: Any) -> int | None:
+        """Index (in context.pages) of the tab that raised a binding call, if it can be determined."""
+        try:
+            page = source["page"] if isinstance(source, dict) else getattr(source, "page", None)
+            ctx = self.browser._context if self.browser is not None else None
+            if page is None or ctx is None:
+                return None
+            return ctx.pages.index(page)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _on_js_event(self, source: Any, payload: dict[str, Any]) -> None:
         if self.paused or self.builder is None:
             return
         action = str(payload.get("action", ""))
@@ -290,6 +303,13 @@ class ManualRecorder:
                 val = "{{TEST_PASSWORD}}"
 
         with self._lock:
+            tab_idx = self._tab_index_of(source)
+            if tab_idx is not None and tab_idx != self._active_tab:
+                # The user moved to another tab/popup (or back after it closed): replay must follow.
+                self.builder.record_step("switch_tab", None, str(tab_idx), url_before=self._last_url, url_after=cur_url)
+                self._active_tab = tab_idx
+                if self.on_step:
+                    self.on_step(self.step_count)
             self.builder.record_step(
                 action=action,
                 element=obs_el,
@@ -319,8 +339,10 @@ class ManualRecorder:
 
     def poll(self, timeout_ms: int = 100) -> None:
         """Pump Playwright events while waiting for user interaction."""
-        if self.browser is not None and self.browser._page is not None:
-            self.browser.page.wait_for_timeout(timeout_ms)
+        ctx = self.browser._context if self.browser is not None else None
+        if ctx is not None and ctx.pages:
+            # Pump events on whichever tab still exists (the first tab may have been closed by the user).
+            ctx.pages[0].wait_for_timeout(timeout_ms)
 
     def stop(
         self,

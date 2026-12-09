@@ -370,7 +370,7 @@ class ReplayEngine:
         elif action == "wait_for_url":
             browser.wait_for_url(rendered_val)
         elif action == "switch_tab":
-            browser.switch_tab(int(rendered_val or "0"))
+            browser.switch_tab(int(rendered_val or "0"), wait_ms=int(self.settings.execution.replay_step_timeout_sec * 1000))
         elif action == "switch_frame":
             browser.switch_frame(rendered_val or "main")
         elif action == "take_screenshot":

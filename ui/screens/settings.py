@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
 from ai.ollama.client import OllamaClient, OllamaError
 from config.settings import AppSettings
 from database.repositories.db import DatabaseManager
-from services.backup.reset import MasterResetService, RESET_CATEGORIES
+from services.backup.reset import MIN_PIN_LENGTH, MasterResetService, RESET_CATEGORIES
 from services.backup.service import BackupService
 from ui.components.widgets import (
     make_card,
@@ -38,6 +38,33 @@ from ui.components.widgets import (
     make_status_pill,
 )
 from ui.themes.icons import svg_icon, svg_pixmap
+
+
+def prompt_new_pin(parent: QWidget, svc: MasterResetService, current_pin: str | None = None) -> str | None:
+    """Ask for a new PIN twice and store it. Returns the PIN, or None if cancelled/failed."""
+    while True:
+        pin, ok = QInputDialog.getText(
+            parent, "Set Master Reset PIN", f"Choose a PIN ({MIN_PIN_LENGTH}+ characters):", QLineEdit.EchoMode.Password
+        )
+        if not ok:
+            return None
+        if len(pin.strip()) < MIN_PIN_LENGTH:
+            QMessageBox.warning(parent, "PIN Too Short", f"The PIN must be at least {MIN_PIN_LENGTH} characters.")
+            continue
+        confirm, ok = QInputDialog.getText(
+            parent, "Confirm PIN", "Re-enter the PIN to confirm:", QLineEdit.EchoMode.Password
+        )
+        if not ok:
+            return None
+        if confirm != pin:
+            QMessageBox.warning(parent, "PINs Differ", "The two PINs do not match. Try again.")
+            continue
+        try:
+            svc.set_pin(pin, current_pin)
+        except ValueError as exc:
+            QMessageBox.warning(parent, "PIN Not Saved", str(exc))
+            return None
+        return pin.strip()
 
 
 class MasterResetDialog(QDialog):
@@ -108,17 +135,26 @@ class MasterResetDialog(QDialog):
 
         pin = ""
         if self.require_pin:
-            pin, ok = QInputDialog.getText(
-                self,
-                "PIN Required",
-                "Enter Master Reset PIN to confirm:",
-                QLineEdit.EchoMode.Password,
-            )
-            if not ok:
-                return
-            if not self.svc.verify_pin(pin):
-                QMessageBox.warning(self, "Invalid PIN", "Incorrect PIN. Master Reset cancelled.")
-                return
+            if not self.svc.pin_is_set():
+                QMessageBox.information(
+                    self, "Set a PIN", "No Master Reset PIN exists yet. Choose one now; it will be required from now on."
+                )
+                new_pin = prompt_new_pin(self, self.svc)
+                if new_pin is None:
+                    return
+                pin = new_pin
+            else:
+                pin, ok = QInputDialog.getText(
+                    self,
+                    "PIN Required",
+                    "Enter Master Reset PIN to confirm:",
+                    QLineEdit.EchoMode.Password,
+                )
+                if not ok:
+                    return
+                if not self.svc.verify_pin(pin):
+                    QMessageBox.warning(self, "Invalid PIN", "Incorrect PIN. Master Reset cancelled.")
+                    return
 
         if self.backup_chk.isChecked():
             path, _ = QFileDialog.getSaveFileName(self, "Save Pre-Reset Backup", "recordonce_pre_reset.zip", "ZIP (*.zip)")
@@ -321,6 +357,10 @@ class SettingsScreen(QWidget):
         restore_btn.setObjectName("SecondaryButton")
         restore_btn.clicked.connect(self._restore)
 
+        pin_btn = QPushButton(" Change Reset PIN...")
+        pin_btn.setObjectName("SecondaryButton")
+        pin_btn.clicked.connect(self._change_pin)
+
         reset_btn = QPushButton(" Master Reset...")
         reset_btn.setObjectName("DangerButton")
         reset_btn.clicked.connect(self._master_reset)
@@ -334,6 +374,7 @@ class SettingsScreen(QWidget):
         btn_row.addWidget(self.conn_pill)
         btn_row.addWidget(backup_btn)
         btn_row.addWidget(restore_btn)
+        btn_row.addWidget(pin_btn)
         btn_row.addWidget(reset_btn)
         btn_row.addStretch()
         btn_row.addWidget(save_btn)
@@ -391,7 +432,20 @@ class SettingsScreen(QWidget):
         self.settings.execution.max_actions = self.max_actions_spin.value()
         self.settings.execution.replay_step_delay_sec = float(self.replay_delay_spin.value())
         self.settings.execution.browser_type = self.browser_combo.currentText()
-        self.settings.execution.require_reset_pin = self.reset_pin_chk.isChecked()
+        want_pin = self.reset_pin_chk.isChecked()
+        if self.settings.execution.require_reset_pin and not want_pin:
+            # Turning the safeguard off must itself be protected by the PIN (when one exists).
+            svc = MasterResetService(self.db or DatabaseManager())
+            if svc.pin_is_set():
+                entered, ok = QInputDialog.getText(
+                    self, "PIN Required", "Enter the Master Reset PIN to disable it:", QLineEdit.EchoMode.Password
+                )
+                if not ok or not svc.verify_pin(entered):
+                    if ok:
+                        QMessageBox.warning(self, "Invalid PIN", "Incorrect PIN. The PIN requirement stays enabled.")
+                    self.reset_pin_chk.setChecked(True)
+                    want_pin = True
+        self.settings.execution.require_reset_pin = want_pin
         QMessageBox.information(self, "Settings Applied", "Settings updated for upcoming test runs.")
 
     def _backup(self) -> None:
@@ -420,6 +474,21 @@ class SettingsScreen(QWidget):
             QMessageBox.warning(self, "Restore Failed", f"Could not restore this backup:\n{exc}")
             return
         QMessageBox.information(self, "Restored", f"Restored {len(restored)} file(s). Restart app to reload DB.")
+
+    def _change_pin(self) -> None:
+        svc = MasterResetService(self.db or DatabaseManager())
+        current = None
+        if svc.pin_is_set():
+            current, ok = QInputDialog.getText(
+                self, "Current PIN", "Enter the current Master Reset PIN:", QLineEdit.EchoMode.Password
+            )
+            if not ok:
+                return
+            if not svc.verify_pin(current):
+                QMessageBox.warning(self, "Invalid PIN", "Incorrect PIN.")
+                return
+        if prompt_new_pin(self, svc, current) is not None:
+            QMessageBox.information(self, "PIN Saved", "The Master Reset PIN was updated.")
 
     def _master_reset(self) -> None:
         db = self.db or DatabaseManager()

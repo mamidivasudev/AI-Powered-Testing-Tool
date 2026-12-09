@@ -29,6 +29,7 @@ RECORDABLE_ACTIONS = frozenset(
         "scroll",
         "wait_for_text",
         "switch_frame",
+        "switch_tab",
     }
 )
 

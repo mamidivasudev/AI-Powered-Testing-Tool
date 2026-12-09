@@ -103,7 +103,12 @@ class MainWindow(QMainWindow):
             self.project_store, on_changed=self._on_projects_changed, db=self.db
         )
         self.test_cases = TestCasesScreen(self.db, on_load_in_runner=self._load_case_in_runner)
-        self.test_suites = TestSuitesScreen(self.db, settings=self.settings, on_run_finished=self._on_run_finished)
+        self.test_suites = TestSuitesScreen(
+            self.db,
+            settings=self.settings,
+            on_run_finished=self._on_run_finished,
+            project_store=self.project_store,
+        )
         self.test_data = TestDataScreen(self.db)
         self.history = HistoryScreen(db=self.db)
         self.reports = ReportsScreen()

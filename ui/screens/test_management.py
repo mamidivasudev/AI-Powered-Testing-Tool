@@ -63,6 +63,7 @@ from services.test_cases.keyword_parser import (
     parse_keyword_script,
 )
 from services.test_cases.service import TestCaseService
+from services.projects.store import EnvironmentProfile, ProjectStore
 from services.test_suites.service import TestSuiteService
 from ui.components.widgets import (
     make_card,
@@ -1175,11 +1176,13 @@ class TestSuitesScreen(QWidget):
         parent: QWidget | None = None,
         settings: AppSettings | None = None,
         on_run_finished: Callable[[], None] | None = None,
+        project_store: ProjectStore | None = None,
     ) -> None:
         super().__init__(parent)
         self.db = db
         self.settings = settings or AppSettings()
         self.on_run_finished = on_run_finished
+        self.project_store = project_store
         self.tc_svc = TestCaseService(db)
         self.suite_svc = TestSuiteService(db)
         self.ds_svc = DatasetService(db)
@@ -1228,6 +1231,10 @@ class TestSuitesScreen(QWidget):
         cfg_lbl = QLabel("Run Configuration")
         cfg_lbl.setObjectName("CardTitle")
         left_lay.addWidget(cfg_lbl)
+        self.run_env_combo = QComboBox()
+        self.run_env_combo.setToolTip(
+            "Applies the environment's allowed hosts, read-only / destructive / approval rules to the whole suite"
+        )
         self.run_cred_combo = QComboBox()
         self.run_ds_combo = QComboBox()
         self.run_hosts = QLineEdit()
@@ -1235,6 +1242,8 @@ class TestSuitesScreen(QWidget):
         self.run_url = QLineEdit()
         self.run_url.setPlaceholderText("Default URL for cases that have none")
         self.run_headless = QCheckBox("Headless")
+        left_lay.addWidget(QLabel("Environment (safety rules):"))
+        left_lay.addWidget(make_icon_input(self.run_env_combo, "globe"))
         left_lay.addWidget(QLabel("Credential (keyring):"))
         left_lay.addWidget(make_icon_input(self.run_cred_combo, "key"))
         left_lay.addWidget(QLabel("Dataset (run each case once per row):"))
@@ -1340,6 +1349,15 @@ class TestSuitesScreen(QWidget):
             cases = self.suite_svc.get_suite_cases(s.id)
             self._suite_ids.append(s.id)
             self.suite_list.addItem(f"{s.name} ({len(cases)} cases, stop_on_failure={s.stop_on_failure})")
+        prev_env = self.run_env_combo.currentText()
+        self.run_env_combo.clear()
+        self.run_env_combo.addItem("(none - global settings)", None)
+        if self.project_store is not None:
+            for proj in self.project_store.load():
+                for env in proj.environments:
+                    self.run_env_combo.addItem(f"{proj.name} / {env.name}", (proj.name, env.name))
+        idx = self.run_env_combo.findText(prev_env) if prev_env else -1
+        self.run_env_combo.setCurrentIndex(max(idx, 0))
         self.run_cred_combo.clear()
         self.run_cred_combo.addItem("(none)", "")
         try:
@@ -1358,6 +1376,29 @@ class TestSuitesScreen(QWidget):
             self.cases_list.addItem(item)
 
     # ------------------------------------------------------------------ run
+    def _selected_environment(self) -> tuple[str, EnvironmentProfile] | None:
+        """(project_name, environment) chosen in the run panel, or None for global settings."""
+        sel = self.run_env_combo.currentData()
+        if sel is None or self.project_store is None:
+            return None
+        proj_name, env_name = sel
+        for proj in self.project_store.load():
+            if proj.name == proj_name:
+                for env in proj.environments:
+                    if env.name == env_name:
+                        return proj_name, env
+        return None
+
+    @staticmethod
+    def _apply_environment(run_settings: AppSettings, env: EnvironmentProfile, extra_hosts: list[str]) -> None:
+        """Scope a run's ExecutionConfig to an environment (same rules the AI Test Assistant applies)."""
+        ex = run_settings.execution
+        ex.allowed_hosts = list(dict.fromkeys([*env.allowed_hosts, *extra_hosts]))
+        ex.allowed_asset_hosts = list(dict.fromkeys([*ex.allowed_asset_hosts, *env.allowed_asset_hosts]))
+        ex.read_only = env.read_only
+        ex.allow_destructive = env.allow_destructive and not env.read_only
+        ex.require_approval_for_sensitive = ex.require_approval_for_sensitive or env.require_approval_for_sensitive
+
     def _run_suite(self, failed_only: bool = False) -> None:
         row = self.suite_list.currentRow()
         if row < 0 or row >= len(self._suite_ids):
@@ -1373,6 +1414,13 @@ class TestSuitesScreen(QWidget):
         extra = [h.strip() for h in self.run_hosts.text().split(",") if h.strip()]
         run_settings.execution.allowed_hosts = list(dict.fromkeys(run_settings.execution.allowed_hosts + extra))
         default_url = self.run_url.text().strip()
+        project_name, environment_name = "Hospital Management", "Local"
+        selected = self._selected_environment()
+        if selected is not None:
+            project_name, env = selected
+            environment_name = env.name
+            self._apply_environment(run_settings, env, extra)
+            default_url = default_url or env.base_url
         secrets: dict[str, str] = {}
         alias = self.run_cred_combo.currentData() or ""
         if alias:
@@ -1399,6 +1447,8 @@ class TestSuitesScreen(QWidget):
                     suite_id,
                     orch,
                     default_url=default_url,
+                    project_name=project_name,
+                    environment_name=environment_name,
                     secrets=secrets,
                     dataset_rows=rows,
                     stop_event=self._stop_event,

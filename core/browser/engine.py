@@ -210,9 +210,14 @@ class BrowserEngine:
         except Exception:  # noqa: BLE001
             return None
 
-    def switch_tab(self, index: int) -> str:
+    def switch_tab(self, index: int, wait_ms: int = 0) -> str:
+        """Activate tab `index`; with `wait_ms` poll for a popup that is still opening (replay)."""
         if self._context is None:
             raise RuntimeError("BrowserEngine is not started")
+        waited = 0
+        while index >= len(self._context.pages) and waited < wait_ms and self._page is not None:
+            self._page.wait_for_timeout(100)
+            waited += 100
         pages = self._context.pages
         if index < 0 or index >= len(pages):
             raise ValueError(f"Tab index {index} out of range (0..{len(pages) - 1})")

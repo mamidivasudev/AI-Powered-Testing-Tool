@@ -1,7 +1,11 @@
-"""Granular Master Reset service with PIN verification (default PIN: 1851421)."""
+"""Granular Master Reset service. The PIN is user-chosen and stored only as a salted PBKDF2 hash."""
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
+import secrets
 import shutil
 from pathlib import Path
 from typing import Iterable
@@ -33,7 +37,13 @@ from database.models.entities import (
 from database.repositories.db import DatabaseManager
 from services.projects.store import ProjectStore
 
-MASTER_RESET_PIN = "1851421"
+PIN_FILE_NAME = "reset_pin.json"
+MIN_PIN_LENGTH = 4
+_PIN_ITERATIONS = 200_000
+
+
+def _hash_pin(pin: str, salt: bytes, iterations: int = _PIN_ITERATIONS) -> bytes:
+    return hashlib.pbkdf2_hmac("sha256", pin.encode("utf-8"), salt, iterations)
 
 RESET_CATEGORIES: list[tuple[str, str]] = [
     ("executions", "Execution History, Reports, Screenshots && Traces"),
@@ -69,13 +79,44 @@ class MasterResetService:
         self.db = db
         self.storage_dir = storage_dir or STORAGE_DIR
 
-    @staticmethod
-    def verify_pin(pin: str) -> bool:
-        return pin.strip() == MASTER_RESET_PIN
+    # ------------------------------------------------------------------ PIN
+    @property
+    def _pin_path(self) -> Path:
+        return self.storage_dir / PIN_FILE_NAME
+
+    def pin_is_set(self) -> bool:
+        return self._pin_path.is_file()
+
+    def verify_pin(self, pin: str) -> bool:
+        try:
+            data = json.loads(self._pin_path.read_text(encoding="utf-8"))
+            salt = bytes.fromhex(data["salt"])
+            expected = bytes.fromhex(data["hash"])
+            iterations = int(data.get("iterations", _PIN_ITERATIONS))
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+        return hmac.compare_digest(_hash_pin((pin or "").strip(), salt, iterations), expected)
+
+    def set_pin(self, new_pin: str, current_pin: str | None = None) -> None:
+        """Set or change the PIN. Changing an existing PIN requires the current one."""
+        new_pin = (new_pin or "").strip()
+        if len(new_pin) < MIN_PIN_LENGTH:
+            raise ValueError(f"PIN must be at least {MIN_PIN_LENGTH} characters.")
+        if self.pin_is_set() and not self.verify_pin(current_pin or ""):
+            raise ValueError("Invalid Master Reset PIN.")
+        salt = secrets.token_bytes(16)
+        payload = {"salt": salt.hex(), "hash": _hash_pin(new_pin, salt).hex(), "iterations": _PIN_ITERATIONS}
+        self.storage_dir.mkdir(parents=True, exist_ok=True)
+        tmp = self._pin_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload), encoding="utf-8")
+        tmp.replace(self._pin_path)
 
     def reset(self, categories: Iterable[str], pin: str = "", require_pin: bool = True) -> dict[str, int]:
-        if require_pin and not self.verify_pin(pin):
-            raise ValueError("Invalid Master Reset PIN.")
+        if require_pin:
+            if not self.pin_is_set():
+                raise ValueError("No Master Reset PIN is set. Set one in Settings before resetting.")
+            if not self.verify_pin(pin):
+                raise ValueError("Invalid Master Reset PIN.")
 
         selected = set(categories)
         summary: dict[str, int] = {}
