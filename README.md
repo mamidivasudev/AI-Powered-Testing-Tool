@@ -39,6 +39,28 @@ and links to other hosts are skipped. Each run is saved to **History** and a fai
   Only the `--url` host is allowed (add more with `--allow-host`). Exit code `0` = every menu loaded cleanly, `1` = issues found,
   `2` = bad arguments. Passwords are never passed on the command line.
 
+### Deep mode: automatic form testing
+Add `--deep` (CLI) or tick **Auto Explore: also test forms** (desktop) and every screen's forms are exercised too, with no LLM
+and no setup. For each non-destructive form it runs: **empty submit** (required fields must block it, or the server must answer
+without errors), **format validation** (malformed e-mail / URL / out-of-range numbers must be rejected by the field) and a
+**valid submit** with clearly synthetic data (`QA AutoTest`, `qa.autotest@example.com`, ...). Failures = HTTP 5xx, failed requests,
+console errors, error/blank pages. An HTTP 4xx or an app validation message is *not* a failure: the sample data is generic.
+
+* **Safe by default:** GET forms (search/filter) are submitted; **POST forms are only submitted with `--submit-forms`** (desktop:
+  "...and submit sample data"), which creates test records, so use it on test environments only. It is ignored for read-only
+  environments such as Production.
+* **Never touched:** delete/cleanup/destructive forms, password forms, file uploads, and anything the safety policy blocks or
+  that would need human approval. Skipped forms are counted in the report summary.
+
+### Running everything in CI (GitHub Actions)
+`.github/workflows/ci.yml` runs on every push/PR: the full test suite, and a deep Auto Explore of the bundled demo app
+(`python -m demo_application`). Run it manually (**Actions -> RecordOnce AI CI -> Run workflow**) to also:
+* Auto Explore **your own app**: enter `target_url` and choose deep / submit options. Add repository secrets
+  `EXPLORE_USERNAME` and `EXPLORE_PASSWORD` for the login.
+* Replay **saved suites**: commit a Backup ZIP (Settings -> Backup Data), give its path as `backup_zip` and the `suite_id`;
+  the job runs `cli.py restore-backup` then `cli.py run-suite --mode replay --junit`.
+JUnit XML and JSON reports are uploaded as build artifacts.
+
 ## How results are decided
 * **PASS** needs at least one *predefined* expected result that was verified after real page changes.
 * Expected-result syntax (separate several with `|`): plain text = page text contains it,

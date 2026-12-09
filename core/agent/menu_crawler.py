@@ -10,6 +10,7 @@ from typing import Any, Callable
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from core.agent.form_tester import FormTester
 from config.settings import AppSettings, REPORTS_DIR, SCREENSHOTS_DIR, STORAGE_DIR
 from core.browser.engine import BrowserEngine
 from core.models import (
@@ -208,7 +209,11 @@ class AuthenticatedMenuExplorer:
         stop_event: threading.Event | None = None,
         pause_event: threading.Event | None = None,
         event_callback: Callable[[dict[str, Any]], None] | None = None,
+        deep: bool = False,
+        submit_forms: bool = False,
     ) -> ExecutionReport:
+        """Visit every safe menu/tab. `deep` also exercises each screen's forms (see core/agent/form_tester.py);
+        `submit_forms` additionally allows data-changing (non-GET) submits, still subject to the safety policy."""
         run_id = uuid4().hex[:12]
         started_at = datetime.now().isoformat(timespec="seconds")
         t0 = time.monotonic()
@@ -344,7 +349,74 @@ class AuthenticatedMenuExplorer:
             idx = 0
             clean_count = 0
             err_count = 0
-            while idx < len(queue) and len(steps_log) < max_menus:
+            menus_done = 0
+            form_checks = 0
+            form_skips = 0
+            tester = (
+                FormTester(
+                    safety,
+                    _PAGE_ERROR_RE,
+                    submit_forms=submit_forms,
+                    action_timeout_ms=self.settings.execution.action_timeout_ms,
+                )
+                if deep
+                else None
+            )
+
+            def run_form_checks(screen: str) -> None:
+                """Exercise the forms on the current screen and record each check as a goal + step."""
+                nonlocal clean_count, err_count, form_checks, form_skips
+                if tester is None:
+                    return
+                for chk in tester.test_screen(browser, screen, stop_ev):
+                    if chk.skipped:
+                        form_skips += 1
+                    else:
+                        form_checks += 1
+                        if chk.ok:
+                            clean_count += 1
+                        else:
+                            err_count += 1
+                        goals.append(
+                            Goal(
+                                goal_id=f"F{form_checks}",
+                                description=chk.label,
+                                expected_result="Form behaves correctly without errors",
+                                actual_result=chk.detail,
+                                status=GoalStatus.COMPLETED if chk.ok else GoalStatus.FAILED,
+                            )
+                        )
+                    frec = ExecutionStepRecord(
+                        step_number=len(steps_log) + 1,
+                        phase="ACT",
+                        tool_name="form_test",
+                        arguments={"screen": screen},
+                        result_summary=f"[EXPLORE] {chk.label} -> {chk.detail}",
+                        status="OK" if chk.ok else "ERROR",
+                        source="ai",
+                        url=browser.page.url,
+                    )
+                    steps_log.append(frec)
+                    log(f"Step {frec.step_number}: {frec.result_summary}")
+                    emit(
+                        {
+                            "type": "step",
+                            "step_number": frec.step_number,
+                            "label": frec.result_summary,
+                            "ok": chk.ok,
+                            "actions": len(steps_log),
+                            "passed_goals": clean_count,
+                            "total_goals": len(goals),
+                            "duration": round(time.monotonic() - t0, 1),
+                            "screenshot": "",
+                            "url": browser.page.url,
+                        }
+                    )
+
+            if tester is not None:
+                log(f"[EXPLORE] Deep mode: testing forms ({'incl. submitting sample data' if submit_forms else 'no data-changing submits'}).")
+                run_form_checks("Home")
+            while idx < len(queue) and menus_done < max_menus:
                 if pause_ev.is_set() and not stop_ev.is_set():
                     emit({"type": "status", "text": "Explore paused..."})
                     while pause_ev.is_set() and not stop_ev.is_set():
@@ -354,6 +426,7 @@ class AuthenticatedMenuExplorer:
 
                 item = queue[idx]
                 idx += 1
+                menus_done += 1
                 lbl = item["label"]
                 sel = item["selector"]
                 g_id = f"M{idx}"
@@ -494,6 +567,8 @@ class AuthenticatedMenuExplorer:
                         "url": browser.page.url,
                     }
                 )
+                if step_ok and tester is not None and not stop_ev.is_set():
+                    run_form_checks(lbl)
                 if self.settings.execution.replay_step_delay_sec > 0 and not stop_ev.is_set():
                     stop_ev.wait(self.settings.execution.replay_step_delay_sec)
 
@@ -503,7 +578,9 @@ class AuthenticatedMenuExplorer:
             )
             if end_shot:
                 screenshots.append(end_shot)
-            summary = f"Explored {len(goals)} menu(s)/tab(s): {clean_count} clean, {err_count} with issues."
+            summary = f"Explored {menus_done} menu(s)/tab(s): {clean_count} clean, {err_count} with issues."
+            if tester is not None:
+                summary += f" Form checks run: {form_checks} ({form_skips} skipped by safety/policy)."
             return build_report(final_status, summary)
         except Exception as exc:  # noqa: BLE001
             shot = browser.screenshot(SCREENSHOTS_DIR / f"{run_id}_fail.png")

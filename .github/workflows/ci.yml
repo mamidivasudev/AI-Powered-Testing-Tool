@@ -1,0 +1,131 @@
+name: RecordOnce AI CI
+
+on:
+  push:
+    branches: [main, vasudevm_auto_test]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      target_url:
+        description: "Run Auto Explore against this app URL (login/start page). Leave empty to skip."
+        required: false
+        default: ""
+      deep:
+        description: "Also test forms (empty submit, malformed values, GET forms)"
+        type: boolean
+        default: true
+      submit_forms:
+        description: "Also submit sample data to POST forms (creates test data - NOT for production)"
+        type: boolean
+        default: false
+      backup_zip:
+        description: "Repo-relative path of a Backup ZIP to restore, then run a saved suite (optional)"
+        required: false
+        default: ""
+      suite_id:
+        description: "Suite id to run from the restored backup"
+        required: false
+        default: "1"
+
+env:
+  QT_QPA_PLATFORM: offscreen
+  RECORDONCE_HEADLESS: "true"
+  PYTHONUTF8: "1"
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: System libraries for Qt (offscreen)
+        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1
+      - run: pip install -r requirements.txt
+      - run: playwright install --with-deps chromium
+      - name: Unit, integration and safety tests
+        run: python -m pytest tests -q
+
+  explore-demo-app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: playwright install --with-deps chromium
+      - name: Start the synthetic demo app
+        run: |
+          python -m demo_application --port 8000 &
+          for i in $(seq 1 20); do curl -sf http://127.0.0.1:8000/login >/dev/null && break; sleep 1; done
+      - name: Auto Explore (deep, with form submits) against the demo app
+        env:
+          RECORDONCE_USERNAME: demo
+          RECORDONCE_PASSWORD: demo123
+        run: python cli.py explore --url http://127.0.0.1:8000/login --deep --submit-forms --junit
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: explore-demo-reports
+          path: storage/reports/
+
+  explore-target-app:
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.target_url != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: playwright install --with-deps chromium
+      - name: Auto Explore the target application
+        env:
+          # Add these as repository secrets (Settings -> Secrets and variables -> Actions)
+          RECORDONCE_USERNAME: ${{ secrets.EXPLORE_USERNAME }}
+          RECORDONCE_PASSWORD: ${{ secrets.EXPLORE_PASSWORD }}
+          TARGET_URL: ${{ github.event.inputs.target_url }}
+          DEEP: ${{ github.event.inputs.deep }}
+          SUBMIT: ${{ github.event.inputs.submit_forms }}
+        run: |
+          ARGS=""
+          if [ "$SUBMIT" = "true" ]; then ARGS="--submit-forms"; elif [ "$DEEP" = "true" ]; then ARGS="--deep"; fi
+          python cli.py explore --url "$TARGET_URL" $ARGS --junit
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: explore-target-reports
+          path: storage/reports/
+
+  run-saved-suite:
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.backup_zip != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: playwright install --with-deps chromium
+      - name: Restore backup and replay the suite
+        env:
+          BACKUP_ZIP: ${{ github.event.inputs.backup_zip }}
+          SUITE_ID: ${{ github.event.inputs.suite_id }}
+        run: |
+          python cli.py restore-backup --zip "$BACKUP_ZIP"
+          python cli.py run-suite --suite-id "$SUITE_ID" --mode replay --headless --junit
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: suite-reports
+          path: storage/reports/

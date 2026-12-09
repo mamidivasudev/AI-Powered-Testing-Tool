@@ -341,3 +341,21 @@ def test_suite_screen_lists_environments_and_resolves_selection(tmp_path: Path) 
         assert scr.run_env_combo.currentText().endswith("Production")
     finally:
         scr.close()
+
+
+def test_explore_form_options_enable_rules() -> None:
+    win = _screen()
+    try:
+        ai = win.ai_testing
+        assert not ai.deep_chk.isChecked() and not ai.submit_chk.isEnabled()
+        ai.deep_chk.setChecked(True)
+        assert ai.submit_chk.isEnabled()
+        ai.submit_chk.setChecked(True)
+        ai._set_running(True)  # cannot change options mid-run
+        assert not ai.deep_chk.isEnabled() and not ai.submit_chk.isEnabled()
+        ai._set_running(False)
+        assert ai.deep_chk.isEnabled() and ai.submit_chk.isEnabled()
+        ai.deep_chk.setChecked(False)  # turning forms off also clears the data-changing option
+        assert not ai.submit_chk.isChecked() and not ai.submit_chk.isEnabled()
+    finally:
+        win.close()

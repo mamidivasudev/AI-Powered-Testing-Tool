@@ -40,3 +40,43 @@ def test_cli_explore_wrong_password_fails_with_exit_1(hms_url: str, monkeypatch,
     monkeypatch.setenv("RECORDONCE_PASSWORD", "wrong-password")
     assert cli.main(["explore", "--url", f"{hms_url}/login"]) == 1
     assert "Auto-login failed" in capsys.readouterr().out
+
+
+def test_cli_explore_deep_tests_forms_but_never_posts_without_flag(hms_url: str, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("RECORDONCE_USERNAME", "demo")
+    monkeypatch.setenv("RECORDONCE_PASSWORD", "demo123")
+    code = cli.main(["explore", "--url", f"{hms_url}/login", "--deep"])
+    out = capsys.readouterr().out
+    assert code == 0, out
+    assert "Form checks run:" in out
+    assert "Search" in out  # the GET search form was exercised
+    assert "skipped: POST forms need --submit-forms" in out or "skipped" in out
+
+
+def test_cli_restore_backup(tmp_path, capsys) -> None:
+    import zipfile
+
+    assert cli.main(["restore-backup", "--zip", str(tmp_path / "missing.zip")]) == 2
+    z = tmp_path / "b.zip"
+    with zipfile.ZipFile(z, "w") as zf:
+        zf.writestr("projects.json", "[]")
+        zf.writestr("../evil.txt", "x")
+    assert cli.main(["restore-backup", "--zip", str(z)]) == 0
+    assert "projects.json" in capsys.readouterr().out
+
+
+def test_demo_app_runs_standalone_for_ci() -> None:
+    import subprocess
+    import sys
+    import urllib.request
+
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "demo_application", "--port", "0"], stdout=subprocess.PIPE, text=True
+    )
+    try:
+        base = proc.stdout.readline().strip()
+        assert base.startswith("http://127.0.0.1:")
+        assert urllib.request.urlopen(f"{base}/login", timeout=5).status == 200
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)

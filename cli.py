@@ -52,6 +52,17 @@ def build_parser() -> argparse.ArgumentParser:
     ex.add_argument("--headed", action="store_true", help="Show the browser (default is headless)")
     ex.add_argument("--env", default="Local")
     ex.add_argument("--junit", action="store_true")
+    ex.add_argument(
+        "--deep", action="store_true",
+        help="Also test every non-destructive form: empty submit, malformed e-mail/URL/number, GET forms with sample data",
+    )
+    ex.add_argument(
+        "--submit-forms", action="store_true",
+        help="Implies --deep and ALSO submits sample data to POST forms (creates test data - never use on production)",
+    )
+
+    rb = sub.add_parser("restore-backup", help="Restore a Backup ZIP (database, projects, reports) before run-suite")
+    rb.add_argument("--zip", required=True, help="Path to a backup created by Settings -> Backup Data")
     return p
 
 
@@ -87,6 +98,8 @@ def run_explore(args: argparse.Namespace, settings: AppSettings, db: DatabaseMan
         password=password,
         environment_name=args.env,
         event_callback=lambda ev: print(ev["text"]) if ev.get("type") == "log" else None,
+        deep=bool(args.deep or args.submit_forms),
+        submit_forms=bool(args.submit_forms),
     )
     db.save_execution_report(report, project_name=report.project_name, environment_name=args.env, test_case_id=None)
     if args.junit:
@@ -99,6 +112,16 @@ def run_explore(args: argparse.Namespace, settings: AppSettings, db: DatabaseMan
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command == "restore-backup":
+        from services.backup.service import BackupService
+
+        zip_path = Path(args.zip)
+        if not zip_path.is_file():
+            print(f"Backup not found: {zip_path}", file=sys.stderr)
+            return 2
+        restored = BackupService().restore_backup(zip_path)
+        print(f"Restored {len(restored)} file(s): {', '.join(restored) or '(none)'}")
+        return 0 if restored else 1
     settings = AppSettings()
     settings.execution.headless = bool(getattr(args, "headless", True))
     settings.execution.browser_type = args.browser

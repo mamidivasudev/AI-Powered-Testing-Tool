@@ -240,6 +240,26 @@ class AITestingScreen(QWidget):
         cred_row.addWidget(make_icon_input(self.session_input, "tag"), stretch=1)
         cfg_lay.addLayout(cred_row)
 
+        # Auto Explore Menus options
+        explore_row = QHBoxLayout()
+        explore_row.setSpacing(12)
+        self.deep_chk = QCheckBox("Auto Explore: also test forms")
+        self.deep_chk.setToolTip(
+            "On every screen: empty submit, malformed e-mail/URL/number, and search/GET forms with sample data.\n"
+            "Delete/cleanup, password and file-upload forms are never touched."
+        )
+        self.submit_chk = QCheckBox("...and submit sample data to POST forms (creates test records)")
+        self.submit_chk.setToolTip(
+            "Fills required fields with clearly synthetic values and submits. Use only on test environments.\n"
+            "Ignored for read-only environments (e.g. Production)."
+        )
+        self.submit_chk.setEnabled(False)
+        self.deep_chk.toggled.connect(self._on_deep_toggled)
+        explore_row.addWidget(self.deep_chk)
+        explore_row.addWidget(self.submit_chk)
+        explore_row.addStretch()
+        cfg_lay.addLayout(explore_row)
+
         # Record & Replay controls row
         rr_row = QHBoxLayout()
         rr_row.setSpacing(10)
@@ -442,6 +462,8 @@ class AITestingScreen(QWidget):
             btn.setEnabled(not running)
         self.pause_btn.setEnabled(running)
         self.stop_btn.setEnabled(running)
+        self.deep_chk.setEnabled(not running)
+        self.submit_chk.setEnabled(self.deep_chk.isChecked() and not running)
         if running:
             self.pause_btn.setText("Pause")
 
@@ -495,6 +517,11 @@ class AITestingScreen(QWidget):
             project_name = self._projects[p_idx].name
             env_name = env.name
         return run_settings, project_name, env_name
+
+    def _on_deep_toggled(self, checked: bool) -> None:
+        self.submit_chk.setEnabled(checked and not self._running)
+        if not checked:
+            self.submit_chk.setChecked(False)
 
     def _toggle_pass_visibility(self) -> None:
         showing = self.pass_input.echoMode() == QLineEdit.EchoMode.Password
@@ -624,7 +651,16 @@ class AITestingScreen(QWidget):
         self.actions_val.setText("0")
         self.assertions_val.setText("0/0")
         self.duration_val.setText("0s")
-        self.live_status_lbl.setText("Starting Auto Explore Menus...")
+        deep = self.deep_chk.isChecked()
+        submit_forms = deep and self.submit_chk.isChecked()
+        if submit_forms and run_settings.execution.read_only:
+            QMessageBox.information(
+                self,
+                "Read-only environment",
+                f"'{env_name}' is read-only, so forms will be tested without submitting data to POST forms.",
+            )
+            submit_forms = False
+        self.live_status_lbl.setText("Starting Auto Explore Menus" + (" (deep: forms)..." if deep else "..."))
         self._set_running(True)
 
         def worker() -> None:
@@ -639,6 +675,8 @@ class AITestingScreen(QWidget):
                     stop_event=self._stop_event,
                     pause_event=self._pause_event,
                     event_callback=self._signals.event.emit,
+                    deep=deep,
+                    submit_forms=submit_forms,
                 )
                 if self.db is not None:
                     try:
