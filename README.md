@@ -36,7 +36,7 @@ and links to other hosts are skipped. Each run is saved to **History** and a fai
   set RECORDONCE_PASSWORD=...        (or: --cred-alias <keyring alias>)
   python cli.py explore --url https://qa.example.com/login --max-menus 30 --junit
   ```
-  Only the `--url` host is allowed (add more with `--allow-host`). Exit code `0` = every menu loaded cleanly, `1` = issues found,
+  Only the `--url` host is allowed (add more with `--allow-host`). Images and scripts from a CDN that is not in the allowed asset hosts are not loaded; add it with `--asset-host`. Exit code `0` = every menu loaded cleanly, `1` = issues found,
   `2` = bad arguments. Passwords are never passed on the command line.
 
 ### Deep mode: automatic form testing

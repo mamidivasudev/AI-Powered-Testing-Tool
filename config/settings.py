@@ -84,7 +84,10 @@ class ExecutionConfig(BaseModel):
     navigation_timeout_ms: int = 15000
     allowed_hosts: list[str] = Field(default_factory=lambda: ["localhost", "127.0.0.1"])
     allowed_asset_hosts: list[str] = Field(
-        default_factory=lambda: ["*.gstatic.com", "*.googleapis.com", "*.firebaseio.com", "*.firebaseapp.com"]
+        default_factory=lambda: [
+            "*.gstatic.com", "*.googleapis.com", "*.firebaseio.com", "*.firebaseapp.com",
+            "res.cloudinary.com",  # common image CDN (assets only: never navigable)
+        ]
     )
     allowed_methods: list[str] = Field(default_factory=lambda: ["GET", "HEAD", "OPTIONS", "POST"])
     blocked_endpoint_patterns: list[str] = Field(

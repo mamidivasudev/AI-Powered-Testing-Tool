@@ -47,6 +47,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--allow-host", action="append", default=[],
         help="Extra allowed host (repeatable). The --url host:port is always allowed.",
     )
+    ex.add_argument(
+        "--asset-host", action="append", default=[],
+        help="Extra host that images/scripts/APIs may load from (repeatable), e.g. a CDN. Never navigable.",
+    )
     ex.add_argument("--max-menus", type=int, default=0, help="Max menus/tabs to visit (default: settings value)")
     ex.add_argument("--browser", choices=["chromium", "firefox", "webkit"], default="chromium")
     ex.add_argument("--headed", action="store_true", help="Show the browser (default is headless)")
@@ -87,6 +91,9 @@ def run_explore(args: argparse.Namespace, settings: AppSettings, db: DatabaseMan
     settings.execution.headless = not args.headed
     settings.execution.allowed_hosts = list(dict.fromkeys([target, *args.allow_host]))
     settings.execution.replay_step_delay_sec = 0.0
+    settings.execution.allowed_asset_hosts = list(
+        dict.fromkeys([*settings.execution.allowed_asset_hosts, *args.asset_host])
+    )
     if args.max_menus > 0:
         settings.execution.max_actions = args.max_menus
 

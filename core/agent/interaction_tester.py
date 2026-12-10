@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 import threading
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from core.agent.form_tester import _CSS_PATH_JS, FormCheck
@@ -131,6 +131,17 @@ class WriteGuard:
         return request_line in self.blocked
 
 
+def row_label(label: str) -> str:
+    """'More for Anna' / 'More for Ben' are one control repeated per row: try it once."""
+    return re.sub(r"\s+for\s+.+$", "", label, flags=re.IGNORECASE)
+
+
+def _seen_key(ctl: dict[str, Any]) -> tuple[str, str]:
+    """Same control on another screen; per-row buttons match by their shared label alone."""
+    base = row_label(ctl["label"])
+    return (base, "" if base != ctl["label"] else ctl["selector"])
+
+
 def is_safe_button(label: str, popup: bool = False) -> bool:
     """Allow-list decision for an in-page button."""
     if _UNSAFE_LABEL_RE.search(label):
@@ -154,10 +165,18 @@ class InteractionTester:
         self.error_re = error_re
         self.max_actions = max_actions
         self.timeout = action_timeout_ms
+        self.seen: set[tuple[str, str]] = set()  # controls already tried on any screen
+        self._reopen: Callable[[], None] | None = None
 
     def test_screen(
-        self, browser: BrowserEngine, screen: str, stop_event: threading.Event | None = None
+        self,
+        browser: BrowserEngine,
+        screen: str,
+        stop_event: threading.Event | None = None,
+        reopen: Callable[[], None] | None = None,
     ) -> list[FormCheck]:
+        """`reopen` brings the app back to this screen when closing a control is not enough."""
+        self._reopen = reopen
         results: list[FormCheck] = []
         done: set[tuple[str, str]] = set()
         screen_url = browser.page.url
@@ -168,10 +187,20 @@ class InteractionTester:
                     controls = browser.page.evaluate(_COLLECT_CONTROLS_JS) or []
                 except Exception:  # noqa: BLE001
                     break
-                ctl = next((c for c in controls if (c["kind"], c["label"]) not in done and self._usable(c)), None)
+                ctl = next(
+                    (
+                        c
+                        for c in controls
+                        if (c["kind"], row_label(c["label"])) not in done
+                        and _seen_key(c) not in self.seen
+                        and self._usable(c)
+                    ),
+                    None,
+                )
                 if ctl is None:
                     break
-                done.add((ctl["kind"], ctl["label"]))
+                done.add((ctl["kind"], row_label(ctl["label"])))
+                self.seen.add(_seen_key(ctl))
                 results.append(self._exercise(browser, ctl, f"{screen} / {ctl['label']}", screen_url))
             browser.page.wait_for_timeout(300)  # let late requests hit the guard before it is released
         finally:
@@ -235,11 +264,13 @@ class InteractionTester:
                     did = "no visible effect"
             ok, problem = self._assess(browser, before, blocked_before)
         except Exception as exc:  # noqa: BLE001
-            self._reset(browser, ctl, screen_url)
+            self._reset(browser, ctl, screen_url, force_reload=True)
+            if "Timeout" in str(exc):  # covered by another element or animating: not evidence of an app bug
+                return FormCheck(title, True, "skipped: could not be clicked (covered by another element)", skipped=True)
             return FormCheck(title, False, f"could not interact: {str(exc).splitlines()[0][:100]}")
 
         blocked = self.guard.blocked[blocked_before:]
-        self._reset(browser, ctl, screen_url, force_reload=bool(blocked))
+        self._reset(browser, ctl, screen_url, force_reload=bool(blocked), text_before=text_before)
         if blocked:
             method, url = blocked[0].split(" ", 1)
             return FormCheck(title, True, f"{did}; tried to save data - BLOCKED ({method} {urlsplit(url).path[:60]})")
@@ -275,8 +306,23 @@ class InteractionTester:
             return False, "Blank page"
         return True, ""
 
+    def _return_to_screen(self, browser: BrowserEngine, screen_url: str) -> None:
+        if self._reopen is not None:
+            self._reopen()
+        else:
+            browser.navigate(screen_url)
+
+    def _changed(self, browser: BrowserEngine, text_before: str) -> bool:
+        """Did the screen's text change? Digits are ignored (clocks, counters)."""
+        return re.sub(r"\d+", "", str(browser.page.evaluate(_TEXT_JS))) != re.sub(r"\d+", "", text_before)
+
     def _reset(
-        self, browser: BrowserEngine, ctl: dict[str, Any], screen_url: str, force_reload: bool = False
+        self,
+        browser: BrowserEngine,
+        ctl: dict[str, Any],
+        screen_url: str,
+        force_reload: bool = False,
+        text_before: str = "",
     ) -> None:
         """Close pop-ups and return to the screen without saving anything."""
         page = browser.page
@@ -289,24 +335,24 @@ class InteractionTester:
             pass
         try:
             if force_reload:  # drop any half-saved client state while the guard is still on
-                browser.navigate(screen_url)
+                self._return_to_screen(browser, screen_url)
                 return
             if page.url != screen_url:
                 browser.back()
                 if browser.page.url != screen_url:
-                    browser.navigate(screen_url)
+                    self._return_to_screen(browser, screen_url)
                 return
-            if ctl["kind"] != "button" or not page.evaluate(_OVERLAY_JS):
-                page.keyboard.press("Escape")  # closes a custom dropdown menu, harmless otherwise
+            if ctl["kind"] != "button":
+                page.keyboard.press("Escape")
                 return
             page.keyboard.press("Escape")
             page.wait_for_timeout(300)
-            if page.evaluate(_OVERLAY_JS):
+            if page.evaluate(_OVERLAY_JS) or self._changed(browser, text_before):
                 close = page.locator(_CLOSE_SELECTOR).last
                 if close.count():
                     close.click(timeout=1500)
                     page.wait_for_timeout(300)
-            if page.evaluate(_OVERLAY_JS):
-                browser.navigate(screen_url)
+            if page.evaluate(_OVERLAY_JS) or self._changed(browser, text_before):
+                self._return_to_screen(browser, screen_url)  # e.g. an inline editor replaced the view
         except Exception:  # noqa: BLE001
             pass

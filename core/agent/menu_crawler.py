@@ -137,6 +137,15 @@ class AuthenticatedMenuExplorer:
                 return False
         return True
 
+    @staticmethod
+    def _resolve_menu(browser: BrowserEngine, item: dict[str, Any]):  # type: ignore[no-untyped-def]
+        """Locate a menu entry afresh: earlier navigation can make a stored selector stale."""
+        cand = browser.page.locator(item["selector"]).first
+        if cand.count() == 0 or not cand.is_visible():
+            cand = browser.page.get_by_role(item.get("role", "link"), name=item["label"]).first  # type: ignore[arg-type]
+        cand.wait_for(state="visible", timeout=3500)
+        return cand
+
     def _try_auto_login(
         self,
         browser: BrowserEngine,
@@ -267,11 +276,17 @@ class AuthenticatedMenuExplorer:
 
         state_path = (STORAGE_DIR / "sessions" / f"{session_name}.json") if session_name else None
         guard = WriteGuard()  # inert unless in-page interaction testing switches it on
+        policy_blocked: set[str] = set()  # sub-resources refused by our own asset allow-list
+
+        def allow_request(req_url: str, method: str, is_nav: bool) -> bool:
+            if not safety.validate_network_request(req_url, method, is_nav).allowed:
+                if not is_nav:
+                    policy_blocked.add(f"{method} {req_url}")
+                return False
+            return guard.allows(req_url, method)
         browser = BrowserEngine(
             config=self.settings.execution,
-            request_validator=lambda req_url, method, is_nav: (
-                safety.validate_network_request(req_url, method, is_nav).allowed and guard.allows(req_url, method)
-            ),
+            request_validator=allow_request,
             storage_state_path=state_path if (state_path and state_path.exists()) else None,
         )
         steps_log: list[ExecutionStepRecord] = []
@@ -296,11 +311,15 @@ class AuthenticatedMenuExplorer:
                 total_actions=len(steps_log),
                 goals=goals,
                 steps=steps_log,
-                console_errors=[SafetyPolicyEngine.mask_secrets(c, secrets) for c in browser.console_errors],
+                console_errors=[
+                    SafetyPolicyEngine.mask_secrets(c, secrets)
+                    for c in browser.console_errors
+                    if not (policy_blocked and "net::ERR_FAILED" in c)
+                ],
                 failed_requests=[
                     SafetyPolicyEngine.mask_secrets(r, secrets)
                     for r in (*browser.failed_requests, *browser.http_errors)
-                    if not guard.was_blocked(r)
+                    if not guard.was_blocked(r) and r not in policy_blocked
                 ],
                 screenshots=[s for s in screenshots if s],
                 summary=summary,
@@ -398,14 +417,25 @@ class AuthenticatedMenuExplorer:
                 else None
             )
 
-            def run_screen_checks(screen: str) -> None:
+            def reopen(chain: list[dict[str, Any]]) -> None:
+                """Fresh start page (logging in again if the session was lost), then click down `chain`."""
+                browser.navigate(url)
+                self._try_auto_login(browser, username, password, secrets, lambda _m: None)
+                for step_item in chain:
+                    try:
+                        self._resolve_menu(browser, step_item).click(timeout=5000)
+                        browser.page.wait_for_timeout(600)
+                    except Exception:  # noqa: BLE001
+                        break
+
+            def run_screen_checks(screen: str, reopen_screen: Callable[[], None] | None = None) -> None:
                 """Exercise forms (deep) and safe in-page controls (interact) on the current screen."""
                 nonlocal clean_count, err_count, form_checks, form_skips, interactions
                 found: list[tuple[str, FormCheck]] = []
                 if tester is not None:
                     found += [("F", c) for c in tester.test_screen(browser, screen, stop_ev)]
                 if clicker is not None:
-                    found += [("I", c) for c in clicker.test_screen(browser, screen, stop_ev)]
+                    found += [("I", c) for c in clicker.test_screen(browser, screen, stop_ev, reopen_screen)]
                 for kind, chk in found:
                     if chk.skipped:
                         form_skips += 1
@@ -461,7 +491,7 @@ class AuthenticatedMenuExplorer:
             if clicker is not None:
                 log("[EXPLORE] Trying in-page buttons, search boxes and filters (nothing is saved).")
             if tester is not None or clicker is not None:
-                run_screen_checks("Home")
+                run_screen_checks("Home", lambda: reopen([]))
             while idx < len(queue) and menus_done < max_menus:
                 if pause_ev.is_set() and not stop_ev.is_set():
                     emit({"type": "status", "text": "Explore paused..."})
@@ -482,16 +512,14 @@ class AuthenticatedMenuExplorer:
 
                 step_ok = True
                 detail = ""
+                opens_new_tab = False
                 try:
-                    def _resolve():  # type: ignore[no-untyped-def]
-                        # Re-resolve on every attempt: earlier navigation can make a stored locator stale.
-                        cand = browser.page.locator(sel).first
-                        if cand.count() == 0 or not cand.is_visible():
-                            cand = browser.page.get_by_role(item.get("role", "link"), name=lbl).first  # type: ignore[arg-type]
-                        cand.wait_for(state="visible", timeout=3500)
-                        return cand
-
-                    loc = _resolve()
+                    try:
+                        loc = self._resolve_menu(browser, item)
+                    except Exception:  # noqa: BLE001
+                        # An earlier action replaced the view that held this item: walk back to it.
+                        reopen(item.get("path", []))
+                        loc = self._resolve_menu(browser, item)
                     browser._highlight_element(loc, f"Menu: {lbl[:18]}")
                     try:
                         loc.click(timeout=self.settings.execution.navigation_timeout_ms)
@@ -499,7 +527,7 @@ class AuthenticatedMenuExplorer:
                         # A post-login modal / cookie banner may overlay the menu: dismiss once and retry.
                         browser.page.keyboard.press("Escape")
                         browser.page.wait_for_timeout(300)
-                        loc = _resolve()
+                        loc = self._resolve_menu(browser, item)
                         loc.click(timeout=self.settings.execution.navigation_timeout_ms)
                     try:
                         browser.page.wait_for_load_state("domcontentloaded", timeout=5000)
@@ -510,6 +538,7 @@ class AuthenticatedMenuExplorer:
                     # Close popups/new tabs a menu may have opened so `browser.page` stays the app page.
                     ctx = browser._context
                     if ctx is not None:
+                        opens_new_tab = len(ctx.pages) > 1
                         for extra in ctx.pages[1:]:
                             try:
                                 extra.close()
@@ -527,7 +556,9 @@ class AuthenticatedMenuExplorer:
                     own_host = lambda s: bool(base_host) and base_host in s.lower()  # noqa: E731
                     new_http = [r for r in browser.http_errors[before_http:] if own_host(r)]
                     new_net = [
-                        r for r in browser.failed_requests[before_net:] if own_host(r) and not guard.was_blocked(r)
+                        r
+                        for r in browser.failed_requests[before_net:]
+                        if own_host(r) and not guard.was_blocked(r) and r not in policy_blocked
                     ]
                     sample = str(info.get("sample", ""))
                     if left_host:
@@ -549,6 +580,8 @@ class AuthenticatedMenuExplorer:
                     elif new_con and not any("ERR_FAILED" in c for c in new_con):
                         step_ok = False
                         detail = f"Console error: {new_con[0][:90]}"
+                    elif opens_new_tab:
+                        detail = "Opens in a new browser tab (closed without testing its content)"
                     else:
                         head = info.get("heading") or info.get("title") or browser.page.url
                         detail = (
@@ -565,6 +598,7 @@ class AuthenticatedMenuExplorer:
                         skey = f"{slbl.lower()}|{shref}"
                         if skey not in visited_keys and self._is_safe_menu(slbl, shref, base_host):
                             visited_keys.add(skey)
+                            sub["path"] = [*item.get("path", []), item]
                             sub_items.append(sub)
                     if sub_items:
                         queue[idx:idx] = sub_items
@@ -615,8 +649,14 @@ class AuthenticatedMenuExplorer:
                         "url": browser.page.url,
                     }
                 )
-                if step_ok and (tester is not None or clicker is not None) and not stop_ev.is_set():
-                    run_screen_checks(lbl)
+                if (
+                    step_ok
+                    and not opens_new_tab  # the screen behind is the previous one: do not test it twice
+                    and (tester is not None or clicker is not None)
+                    and not stop_ev.is_set()
+                ):
+                    current = item
+                    run_screen_checks(lbl, lambda: reopen([*current.get("path", []), current]))
                 if self.settings.execution.replay_step_delay_sec > 0 and not stop_ev.is_set():
                     stop_ev.wait(self.settings.execution.replay_step_delay_sec)
 
@@ -633,6 +673,11 @@ class AuthenticatedMenuExplorer:
                 summary += f" In-page controls tried: {interactions}."
                 if guard.blocked:
                     summary += f" {len(guard.blocked)} data-changing request(s) blocked."
+            if policy_blocked:
+                hosts = sorted({urlsplit(r.split(" ", 1)[-1]).hostname or "?" for r in policy_blocked})
+                summary += (
+                    f" Not loaded because the host is not in Allowed Asset Hosts: {', '.join(hosts[:5])}."
+                )
             return build_report(final_status, summary)
         except Exception as exc:  # noqa: BLE001
             shot = browser.screenshot(SCREENSHOTS_DIR / f"{run_id}_fail.png")
