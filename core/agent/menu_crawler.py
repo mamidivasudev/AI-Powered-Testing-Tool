@@ -11,7 +11,8 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from core.agent.form_tester import FormCheck, FormTester
-from core.agent.interaction_tester import InteractionTester, WriteGuard
+from core.agent import menu_discovery
+from core.agent.interaction_tester import InteractionTester, WriteGuard, _UNSAFE_LABEL_RE
 from config.settings import AppSettings, REPORTS_DIR, SCREENSHOTS_DIR, STORAGE_DIR
 from core.browser.engine import BrowserEngine
 from core.models import (
@@ -108,7 +109,10 @@ _INSPECT_SCREEN_JS = """
   const tables = document.querySelectorAll('table').length;
   const inputs = document.querySelectorAll('input, select, textarea').length;
   const buttons = document.querySelectorAll('button').length;
+  const empty = bodyText.match(
+    /no (data|records?|results?|items?) (found|available)|no navigation items|nothing to (show|display)/i);
   return {
+    empty: empty ? empty[0] : '',
     title: document.title || '',
     heading,
     text_len: bodyText.length,
@@ -138,13 +142,42 @@ class AuthenticatedMenuExplorer:
         return True
 
     @staticmethod
-    def _resolve_menu(browser: BrowserEngine, item: dict[str, Any]):  # type: ignore[no-untyped-def]
+    def _resolve_menu(browser: BrowserEngine, item: dict[str, Any], timeout: int = 3500):  # type: ignore[no-untyped-def]
         """Locate a menu entry afresh: earlier navigation can make a stored selector stale."""
-        cand = browser.page.locator(item["selector"]).first
-        if cand.count() == 0 or not cand.is_visible():
-            cand = browser.page.get_by_role(item.get("role", "link"), name=item["label"]).first  # type: ignore[arg-type]
-        cand.wait_for(state="visible", timeout=3500)
+        if item.get("panel"):  # inside a side panel, positions shift as groups open: go by the text
+            cand = browser.page.locator(item["panel"]).get_by_text(item["label"], exact=True).first
+            if cand.count() == 0:
+                cand = browser.page.locator(item["selector"]).first
+        else:
+            cand = browser.page.locator(item["selector"]).first
+            if cand.count() == 0 or not cand.is_visible():
+                cand = browser.page.get_by_role(item.get("role", "link"), name=item["label"]).first  # type: ignore[arg-type]
+        cand.wait_for(state="visible", timeout=timeout)
         return cand
+
+    def _reach(self, browser: BrowserEngine, item: dict[str, Any]):  # type: ignore[no-untyped-def]
+        """Open whatever hides `item` (side panel, group) by replaying its path, then return its locator."""
+        try:
+            return self._resolve_menu(browser, item, timeout=1500)
+        except Exception:  # noqa: BLE001
+            pass
+        path = item.get("path", [])
+        for pos, step in enumerate(path):
+            try:
+                self._resolve_menu(browser, item, timeout=300)
+                break  # visible now: clicking further groups could close them again
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                following = path[pos + 1] if pos + 1 < len(path) else item
+                try:
+                    self._resolve_menu(browser, following, timeout=300)
+                except Exception:  # noqa: BLE001
+                    self._resolve_menu(browser, step, timeout=1500).click(timeout=5000)
+                    browser.wait_until_loaded()
+            except Exception:  # noqa: BLE001
+                break
+        return self._resolve_menu(browser, item)
 
     def _try_auto_login(
         self,
@@ -374,18 +407,37 @@ class AuthenticatedMenuExplorer:
                 )
 
             # Discover post-login menus & tabs
-            candidates = browser.page.evaluate(_COLLECT_MENUS_JS) or []
-            queue: list[dict[str, str]] = []
+            queue: list[dict[str, Any]] = []
             visited_keys: set[str] = set()
-            for item in candidates:
-                lbl = str(item.get("label", "")).strip()
-                href = str(item.get("href", "")).strip()
-                if not self._is_safe_menu(lbl, href, base_host):
-                    continue
-                key = f"{lbl.lower()}|{href}"
-                if key not in visited_keys:
+            tile_count = 0
+            empty_screens: list[str] = []
+
+            def fresh(found: list[dict[str, Any]], tile: bool = False) -> list[dict[str, Any]]:
+                """Safe entries not queued yet."""
+                nonlocal tile_count
+                out = []
+                for entry in found:
+                    label = str(entry.get("label", "")).strip()
+                    href = str(entry.get("href", "")).strip()
+                    key = f"{label.lower()}|{href}"
+                    if key in visited_keys or not self._is_safe_menu(label, href, base_host):
+                        continue
+                    # Tiles are guessed from layout, so hold them to the stricter button rules.
+                    if tile and (_UNSAFE_LABEL_RE.search(label) or tile_count >= 25):
+                        continue
                     visited_keys.add(key)
-                    queue.append(item)
+                    tile_count += tile
+                    out.append(entry)
+                return out
+
+            queue += fresh(browser.page.evaluate(_COLLECT_MENUS_JS) or [])
+            queue += fresh(menu_discovery.tiles(browser), tile=True)
+            panel_items = fresh(menu_discovery.open_side_menu(browser))
+            if panel_items:
+                log(f"[EXPLORE] Opened the side menu: {len(panel_items)} item(s).")
+                queue += panel_items
+                browser.page.keyboard.press("Escape")  # do not leave it covering the first screen
+                browser.page.wait_for_timeout(300)
 
             if not queue:
                 shot = browser.screenshot(SCREENSHOTS_DIR / f"{run_id}_incomplete.png")
@@ -425,12 +477,12 @@ class AuthenticatedMenuExplorer:
                 """Fresh start page (logging in again if the session was lost), then click down `chain`."""
                 browser.navigate(url)
                 self._try_auto_login(browser, username, password, secrets, lambda _m: None)
-                for step_item in chain:
+                if chain:
                     try:
-                        self._resolve_menu(browser, step_item).click(timeout=5000)
+                        self._reach(browser, {**chain[-1], "path": chain[:-1]}).click(timeout=5000)
                         browser.wait_until_loaded()
                     except Exception:  # noqa: BLE001
-                        break
+                        pass
 
             def run_screen_checks(screen: str, reopen_screen: Callable[[], None] | None = None) -> None:
                 """Exercise forms (deep) and safe in-page controls (interact) on the current screen."""
@@ -517,14 +569,16 @@ class AuthenticatedMenuExplorer:
                 step_ok = True
                 detail = ""
                 opens_new_tab = False
+                only_expanded = False
                 try:
                     try:
-                        loc = self._resolve_menu(browser, item)
+                        loc = self._reach(browser, item)
                     except Exception:  # noqa: BLE001
-                        # An earlier action replaced the view that held this item: walk back to it.
+                        # An earlier action replaced the view that held this item: start over and walk back.
                         reopen(item.get("path", []))
-                        loc = self._resolve_menu(browser, item)
+                        loc = self._reach(browser, item)
                     browser._highlight_element(loc, f"Menu: {lbl[:18]}")
+                    url_before = browser.page.url
                     # Known up front for links: the new tab itself can register late on a busy machine.
                     blank_link = bool(loc.evaluate("el => el.closest('a')?.target === '_blank'"))
                     try:
@@ -533,7 +587,7 @@ class AuthenticatedMenuExplorer:
                         # A post-login modal / cookie banner may overlay the menu: dismiss once and retry.
                         browser.page.keyboard.press("Escape")
                         browser.page.wait_for_timeout(300)
-                        loc = self._resolve_menu(browser, item)
+                        loc = self._reach(browser, item)
                         loc.click(timeout=self.settings.execution.navigation_timeout_ms)
                     try:
                         browser.page.wait_for_load_state("domcontentloaded", timeout=5000)
@@ -602,16 +656,26 @@ class AuthenticatedMenuExplorer:
                         detail += f" (a loading indicator was still showing after {waited:.0f}s)"
                     elif waited >= 3:
                         detail += f" (took {waited:.1f}s to load)"
-                    more = browser.page.evaluate(_COLLECT_MENUS_JS) or []
-                    sub_items: list[dict[str, str]] = []
-                    for sub in more:
-                        slbl = str(sub.get("label", "")).strip()
-                        shref = str(sub.get("href", "")).strip()
-                        skey = f"{slbl.lower()}|{shref}"
-                        if skey not in visited_keys and self._is_safe_menu(slbl, shref, base_host):
-                            visited_keys.add(skey)
-                            sub["path"] = [*item.get("path", []), item]
-                            sub_items.append(sub)
+                    same_page = browser.page.url == url_before
+                    sub_items: list[dict[str, Any]] = []
+                    if item.get("panel") and same_page:  # a group in the side menu just unfolded
+                        sub_items = [
+                            {**s, "panel": item["panel"]}
+                            for s in fresh(menu_discovery.clickables(browser, item["panel"]))
+                        ]
+                        if sub_items and step_ok:
+                            only_expanded = True
+                            detail = f"Opened a menu group with {len(sub_items)} item(s)"
+                    sub_items += fresh(browser.page.evaluate(_COLLECT_MENUS_JS) or [])
+                    sub_items += fresh(menu_discovery.tiles(browser), tile=True)
+                    for sub in sub_items:
+                        sub["path"] = [*item.get("path", []), item]
+                    if info.get("empty") and step_ok and not only_expanded and not opens_new_tab:
+                        empty_screens.append(lbl)
+                        detail += f" (shows '{info['empty']}')"
+                    if item.get("panel") and not same_page and not sub_items:
+                        browser.page.keyboard.press("Escape")  # close a panel left over the new screen
+                        browser.page.wait_for_timeout(300)
                     if sub_items:
                         queue[idx:idx] = sub_items
                 except Exception as exc:  # noqa: BLE001
@@ -664,6 +728,7 @@ class AuthenticatedMenuExplorer:
                 if (
                     step_ok
                     and not opens_new_tab  # the screen behind is the previous one: do not test it twice
+                    and not only_expanded
                     and (tester is not None or clicker is not None)
                     and not stop_ev.is_set()
                 ):
@@ -685,6 +750,8 @@ class AuthenticatedMenuExplorer:
                 summary += f" In-page controls tried: {interactions}."
                 if guard.blocked:
                     summary += f" {len(guard.blocked)} data-changing request(s) blocked."
+            if empty_screens:
+                summary += f" Screens showing no data (check if expected): {', '.join(empty_screens[:15])}."
             return build_report(final_status, summary)
         except Exception as exc:  # noqa: BLE001
             shot = browser.screenshot(SCREENSHOTS_DIR / f"{run_id}_fail.png")
