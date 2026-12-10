@@ -98,11 +98,22 @@ class BrowserEngine:
     def _on_new_page(self, new_page: Page) -> None:
         self._attach_page_listeners(new_page)
 
+    @staticmethod
+    def _is_top_navigation(req: Any) -> bool:
+        """Only a top-level navigation can take the browser off the app. Frames (reCAPTCHA, sign-in
+        widgets) are judged like other sub-resources, so allowed asset hosts may serve them."""
+        if not req.is_navigation_request():
+            return False
+        try:
+            return req.frame.parent_frame is None
+        except Exception:  # noqa: BLE001 - popup's first request has no frame yet: it is top-level
+            return True
+
     def _handle_route(self, route) -> None:  # type: ignore[no-untyped-def]
         req = route.request
         try:
             if self._request_validator is not None:
-                allowed = self._request_validator(req.url, req.method, req.is_navigation_request())
+                allowed = self._request_validator(req.url, req.method, self._is_top_navigation(req))
             elif self._url_validator is not None:
                 allowed = self._url_validator(req.url)
             else:
@@ -119,7 +130,15 @@ class BrowserEngine:
 
     def _on_console(self, msg) -> None:  # type: ignore[no-untyped-def]
         if msg.type == "error":
-            self.console_errors.append(msg.text[:300])
+            text = msg.text[:300]
+            if text.startswith("Failed to load resource"):  # Chromium's text never says which one
+                try:
+                    where = str((msg.location or {}).get("url", ""))
+                except Exception:  # noqa: BLE001
+                    where = ""
+                if where:
+                    text = f"{text} @ {where[:200]}"
+            self.console_errors.append(text)
 
     def _on_request_failed(self, req) -> None:  # type: ignore[no-untyped-def]
         # ERR_ABORTED = the browser cancelled it itself (navigation / SPA route change): not a real failure.

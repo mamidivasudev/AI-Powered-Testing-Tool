@@ -306,7 +306,7 @@ class InteractionTester:
         if net:
             return False, f"Failed request: {net[0][:90]}"
         if console:
-            return False, f"Console error: {console[0][:90]}"
+            return False, f"Console error: {console[0][:260]}"
         match = self.error_re.search(text[:1500])
         if match:
             return False, f"Error text on page ('{match.group(0)}')"

@@ -87,6 +87,7 @@ class ExecutionConfig(BaseModel):
         default_factory=lambda: [
             "*.gstatic.com", "*.googleapis.com", "*.firebaseio.com", "*.firebaseapp.com",
             "res.cloudinary.com",  # common image CDN (assets only: never navigable)
+            "www.google.com", "www.recaptcha.net",  # reCAPTCHA on login pages
         ]
     )
     allowed_methods: list[str] = Field(default_factory=lambda: ["GET", "HEAD", "OPTIONS", "POST"])

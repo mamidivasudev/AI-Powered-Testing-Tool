@@ -13,7 +13,9 @@ import pytest
 from config.settings import AppSettings
 from core.agent.interaction_tester import row_label
 from core.agent.menu_crawler import AuthenticatedMenuExplorer
+from core.browser.engine import BrowserEngine
 from core.models import ExecutionStatus
+from core.safety.policy import SafetyPolicyEngine
 
 PAGE = """<!doctype html><html><body>
 <header><a href="/store" target="_blank">View Store</a></header>
@@ -85,6 +87,29 @@ def test_cli_prints_emoji_labels_when_output_is_piped_as_cp1252(spa_url: str) ->
     out = proc.stdout.decode("utf-8", "replace")
     assert proc.returncode == 0, out + proc.stderr.decode("utf-8", "replace")
     assert "\U0001f4e6 Low stock" in out
+
+
+def test_frames_may_come_from_asset_hosts_but_pages_may_not(spa_url: str) -> None:
+    port = spa_url.split(":")[2].split("/")[0]
+    s = AppSettings()
+    s.execution.headless = True
+    safety = SafetyPolicyEngine(s.execution.model_copy(update={
+        "allowed_hosts": [f"127.0.0.1:{port}"], "allowed_asset_hosts": ["localhost"]}))
+    browser = BrowserEngine(
+        config=s.execution,
+        request_validator=lambda u, m, nav: safety.validate_network_request(u, m, nav).allowed,
+    )
+    browser.start()
+    try:
+        browser.navigate(spa_url)
+        browser.page.evaluate(
+            "u => new Promise(r => { const f = document.createElement('iframe'); f.onload = r; f.src = u;"
+            " document.body.appendChild(f); })", f"http://localhost:{port}/frame")
+        assert browser.page.frames[1].locator("nav").count() == 1
+        with pytest.raises(Exception):
+            browser.page.goto(f"http://localhost:{port}/page")
+    finally:
+        browser.close()
 
 
 def test_row_label_groups_per_row_buttons() -> None:

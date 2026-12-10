@@ -296,6 +296,9 @@ class AuthenticatedMenuExplorer:
         max_menus = max(5, self.settings.execution.max_actions)
 
         def build_report(status: ExecutionStatus, summary: str) -> ExecutionReport:
+            if policy_blocked:  # also on early exits: a blocked script is a common reason login fails
+                hosts = sorted({urlsplit(r.split(" ", 1)[-1]).hostname or "?" for r in policy_blocked})
+                summary += f" Not loaded because the host is not in Allowed Asset Hosts: {', '.join(hosts[:5])}."
             rep = ExecutionReport(
                 run_id=run_id,
                 project_name=project_name,
@@ -581,7 +584,7 @@ class AuthenticatedMenuExplorer:
                         detail = f"Failed request: {new_net[0][:90]}"
                     elif new_con and not any("ERR_FAILED" in c for c in new_con):
                         step_ok = False
-                        detail = f"Console error: {new_con[0][:90]}"
+                        detail = f"Console error: {new_con[0][:260]}"
                     elif opens_new_tab:
                         detail = "Opens in a new browser tab (closed without testing its content)"
                     else:
@@ -675,11 +678,6 @@ class AuthenticatedMenuExplorer:
                 summary += f" In-page controls tried: {interactions}."
                 if guard.blocked:
                     summary += f" {len(guard.blocked)} data-changing request(s) blocked."
-            if policy_blocked:
-                hosts = sorted({urlsplit(r.split(" ", 1)[-1]).hostname or "?" for r in policy_blocked})
-                summary += (
-                    f" Not loaded because the host is not in Allowed Asset Hosts: {', '.join(hosts[:5])}."
-                )
             return build_report(final_status, summary)
         except Exception as exc:  # noqa: BLE001
             shot = browser.screenshot(SCREENSHOTS_DIR / f"{run_id}_fail.png")
