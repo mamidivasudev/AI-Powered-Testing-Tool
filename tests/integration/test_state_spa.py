@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -19,7 +20,7 @@ from core.safety.policy import SafetyPolicyEngine
 
 PAGE = """<!doctype html><html><body>
 <header><a href="/store" target="_blank">View Store</a></header>
-<nav><button onclick="show('home')">Home</button><button onclick="show('master')">Master Data</button><button onclick="menu()">&#128230; Low stock</button></nav>
+<nav><button onclick="show('home')">Home</button><button onclick="show('master')">Master Data</button><button onclick="menu()">&#128230; Low stock</button><button onclick="office()">Manage Office</button></nav>
 <main></main>
 <script>
 const views = {
@@ -34,6 +35,11 @@ function sub(n) { document.getElementById('body').textContent = 'Preset list ' +
 function editor() { document.querySelector('main').innerHTML = '<h1>New category</h1><input name="c">'; }
 function menu() { const p = document.createElement('p'); p.textContent = 'row actions';
   document.querySelector('main').appendChild(p); }
+function office() {
+  document.querySelector('main').innerHTML = '<div role="progressbar">...</div>';
+  fetch('/slow').then(() => { document.querySelector('main').innerHTML =
+    '<h1>Officers</h1><table><tr><td>A</td></tr></table>'; });
+}
 show('home');
 </script></body></html>"""
 
@@ -43,6 +49,8 @@ class _H(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):  # noqa: N802
+        if self.path == "/slow":
+            time.sleep(4)
         data = PAGE.replace("PORT", str(self.server.server_address[1])).encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
@@ -73,6 +81,8 @@ def test_subtabs_survive_a_replaced_view_and_artifacts_are_not_failures(spa_url:
     assert rep.status == ExecutionStatus.PASS, [(d, g.actual_result) for d, g in results.items()]
     assert "Open menu/tab 'Sizes'" in results and "Open menu/tab 'Statuses'" in results
     assert "new browser tab" in results["Open menu/tab 'View Store'"].actual_result
+    office = results["Open menu/tab 'Manage Office'"].actual_result
+    assert "Officers (1 tables" in office and "to load" in office  # waited for the slow screen
     assert not any("Show prices" in d for d in results)  # switches are never flipped
     assert sum("More for" in d for d in results) == 1  # one row menu, not one per row
     assert "localhost" in rep.summary and "Allowed Asset Hosts" in rep.summary

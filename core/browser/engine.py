@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Any, Callable
 from playwright.sync_api import (
@@ -15,6 +16,18 @@ from playwright.sync_api import (
 )
 
 from config.settings import ExecutionConfig
+
+
+# [is a loading indicator visible, rough content size]
+_LOADING_JS = """() => {
+  const sel = '[aria-busy=true], [role=progressbar]:not([aria-valuenow]), .MuiCircularProgress-indeterminate,'
+    + ' .MuiLinearProgress-indeterminate, .MuiSkeleton-root, .ant-spin-spinning, .spinner, .loader,'
+    + ' .loading, .skeleton, .animate-spin';
+  const busy = [...document.querySelectorAll(sel)].some(
+    (e) => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden');
+  const body = document.body;
+  return [busy, body ? body.innerText.length + ':' + body.getElementsByTagName('*').length : ''];
+}"""
 
 
 class BrowserEngine:
@@ -41,6 +54,7 @@ class BrowserEngine:
         # "<status> <METHOD> <url>" for document/XHR/fetch responses with status >= 400.
         self.http_errors: list[str] = []
         self.dialogs: list[str] = []
+        self._pending: dict[Any, float] = {}  # XHR/fetch still waiting for an answer -> start time
         self._tracing = False
 
     @property
@@ -86,6 +100,41 @@ class BrowserEngine:
         page.on("requestfailed", self._on_request_failed)
         page.on("response", self._on_response)
         page.on("dialog", self._on_dialog)
+        page.on("request", self._on_request)
+        page.on("requestfinished", self._on_request_done)
+        page.on("requestfailed", self._on_request_done)
+
+    def _on_request(self, req) -> None:  # type: ignore[no-untyped-def]
+        if req.resource_type in ("xhr", "fetch"):
+            self._pending[req] = time.monotonic()
+
+    def _on_request_done(self, req) -> None:  # type: ignore[no-untyped-def]
+        self._pending.pop(req, None)
+
+    def wait_until_loaded(self, timeout_ms: int = 30000) -> bool:
+        """Wait for a screen to finish loading: no data request in flight, no loading indicator and the
+        content no longer changing. Single-page apps fetch long after the click, so load events say nothing.
+        Returns False if a loading indicator was still showing when we gave up."""
+        deadline = time.monotonic() + timeout_ms / 1000
+        last, changed_at = None, time.monotonic()
+        busy = False
+        while True:
+            self.page.wait_for_timeout(300)  # also delivers the request events
+            now = time.monotonic()
+            try:
+                busy, size = self.page.evaluate(_LOADING_JS)
+            except Exception:  # noqa: BLE001 - mid-navigation
+                busy, size = True, None
+            if size != last:
+                last, changed_at = size, now
+            stable = now - changed_at
+            waiting = any(now - t < 15 for t in self._pending.values())  # older ones are long-polling
+            if not waiting and not busy and stable >= 0.6:
+                return True
+            if busy and not waiting and stable >= 12:  # an indicator that never goes away
+                return False
+            if now >= deadline:
+                return not busy
 
     def _on_dialog(self, dialog) -> None:  # type: ignore[no-untyped-def]
         """Record alert/confirm/prompt text as evidence, then dismiss (never auto-accept)."""

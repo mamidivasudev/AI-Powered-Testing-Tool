@@ -213,7 +213,7 @@ class AuthenticatedMenuExplorer:
             browser.page.wait_for_load_state("networkidle", timeout=5000)
         except Exception:  # noqa: BLE001
             pass
-        browser.page.wait_for_timeout(1200)  # let the first screen render its menus
+        browser.wait_until_loaded()  # let the first screen (menus, counters) render
         return True, ""
 
     @staticmethod
@@ -427,7 +427,7 @@ class AuthenticatedMenuExplorer:
                 for step_item in chain:
                     try:
                         self._resolve_menu(browser, step_item).click(timeout=5000)
-                        browser.page.wait_for_timeout(600)
+                        browser.wait_until_loaded()
                     except Exception:  # noqa: BLE001
                         break
 
@@ -538,7 +538,9 @@ class AuthenticatedMenuExplorer:
                         browser.page.wait_for_load_state("domcontentloaded", timeout=5000)
                     except Exception:  # noqa: BLE001
                         pass
-                    browser.page.wait_for_timeout(600)
+                    clicked_at = time.monotonic()
+                    loaded = browser.wait_until_loaded()
+                    waited = time.monotonic() - clicked_at
 
                     # Close popups/new tabs a menu may have opened so `browser.page` stays the app page.
                     ctx = browser._context
@@ -595,6 +597,10 @@ class AuthenticatedMenuExplorer:
                         )
 
                     # Discover newly revealed sub-tabs on this screen and visit them right away (depth-first)
+                    if not loaded:
+                        detail += f" (a loading indicator was still showing after {waited:.0f}s)"
+                    elif waited >= 3:
+                        detail += f" (took {waited:.1f}s to load)"
                     more = browser.page.evaluate(_COLLECT_MENUS_JS) or []
                     sub_items: list[dict[str, str]] = []
                     for sub in more:

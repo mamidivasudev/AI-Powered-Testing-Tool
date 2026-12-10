@@ -290,7 +290,7 @@ class InteractionTester:
             browser.page.wait_for_load_state("networkidle", timeout=2000)
         except Exception:  # noqa: BLE001
             pass
-        browser.page.wait_for_timeout(700)
+        browser.wait_until_loaded()
 
     def _assess(self, browser: BrowserEngine, before: tuple[int, int, int], blocked_before: int) -> tuple[bool, str]:
         if len(self.guard.blocked) > blocked_before:
