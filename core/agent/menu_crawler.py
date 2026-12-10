@@ -169,6 +169,9 @@ class AuthenticatedMenuExplorer:
             pw_loc.first.fill(password, timeout=self.settings.execution.action_timeout_ms)
             log_fn("[EXPLORE] Filled password (***)")
 
+        # Error words already on the page before submitting ("Forgot password? ... wrong") must not count.
+        before_words = self._login_error_words(browser)
+
         submit_loc = browser.page.locator(
             'button[type="submit"]:visible, input[type="submit"]:visible, '
             'button:has-text("Login"):visible, button:has-text("Log in"):visible, button:has-text("Sign in"):visible'
@@ -179,24 +182,37 @@ class AuthenticatedMenuExplorer:
         else:
             browser.page.keyboard.press("Enter")
 
+        # SPAs sign in over XHR without a navigation, so load states return immediately: wait for the
+        # password form itself to go away (or for a new error message to show up).
+        deadline = time.monotonic() + max(self.settings.execution.navigation_timeout_ms, 15000) / 1000
+        while True:
+            browser.page.wait_for_timeout(300)
+            try:
+                still_on_login = browser.page.locator('input[type="password"]:visible').count() > 0
+            except Exception:  # noqa: BLE001 - page is mid-navigation
+                still_on_login = True
+            if not still_on_login:
+                break
+            if self._login_error_words(browser) - before_words:
+                return False, "Auto-login failed: invalid username or password."
+            if time.monotonic() > deadline:
+                return False, "Auto-login did not leave the login page (check credentials or blocked scripts/APIs like reCAPTCHA)."
+
         try:
             browser.page.wait_for_load_state("domcontentloaded", timeout=self.settings.execution.navigation_timeout_ms)
             browser.page.wait_for_load_state("networkidle", timeout=5000)
         except Exception:  # noqa: BLE001
             pass
-        browser.page.wait_for_timeout(1200)
-
-        # Check if login stayed on password page
-        if browser.page.locator('input[type="password"]:visible').count() > 0:
-            body = ""
-            try:
-                body = browser.page.inner_text("body")[:500].lower()
-            except Exception:  # noqa: BLE001
-                pass
-            if any(w in body for w in ("incorrect", "invalid", "wrong", "failed")):
-                return False, "Auto-login failed: invalid username or password."
-            return False, "Auto-login did not leave the login page (check credentials or blocked scripts/APIs like reCAPTCHA)."
+        browser.page.wait_for_timeout(1200)  # let the first screen render its menus
         return True, ""
+
+    @staticmethod
+    def _login_error_words(browser: BrowserEngine) -> set[str]:
+        try:
+            body = browser.page.inner_text("body", timeout=2000)[:1500].lower()
+        except Exception:  # noqa: BLE001
+            return set()
+        return {w for w in ("incorrect", "invalid", "wrong", "failed") if w in body}
 
     def run(
         self,
