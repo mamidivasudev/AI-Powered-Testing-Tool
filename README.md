@@ -52,6 +52,17 @@ console errors, error/blank pages. An HTTP 4xx or an app validation message is *
 * **Never touched:** delete/cleanup/destructive forms, password forms, file uploads, and anything the safety policy blocks or
   that would need human approval. Skipped forms are counted in the report summary.
 
+### Safe in-page clicking
+Add `--interact` (CLI) or tick **Auto Explore: also try buttons & filters** (desktop) to go beyond menus on live admin panels:
+Add / New / Edit / View / Filter / date buttons are opened and closed again (Close, Cancel or Escape), search boxes get
+`autotest`, and filter dropdowns outside tables are switched and restored. Save, Delete, Export, Approve and similar buttons,
+per-row dropdowns, checkboxes and toggles are never touched.
+
+Nothing is saved: while clicking, data-changing requests (PUT/PATCH/DELETE and non-search POSTs, including Firestore writes)
+are blocked in the browser and reported as *"tried to save data - BLOCKED"*. After any block the guard stays on for the rest
+of the run, and `--submit-forms` is ignored. **Limit:** data sent over WebSockets (e.g. Firebase Realtime Database) cannot be
+blocked; only the never-touched button list protects there. Try it on a test environment first.
+
 ### Running everything in CI (GitHub Actions)
 `.github/workflows/ci.yml` runs on every push/PR: the full test suite, and a deep Auto Explore of the bundled demo app
 (`python -m demo_application`). Run it manually (**Actions -> RecordOnce AI CI -> Run workflow**) to also:

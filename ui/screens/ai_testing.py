@@ -255,6 +255,13 @@ class AITestingScreen(QWidget):
         )
         self.submit_chk.setEnabled(False)
         self.deep_chk.toggled.connect(self._on_deep_toggled)
+        self.interact_chk = QCheckBox("Auto Explore: also try buttons && filters (nothing is saved)")
+        self.interact_chk.setToolTip(
+            "Opens Add/Edit/View pop-ups, tries search boxes and filter dropdowns, then closes them.\n"
+            "Never clicks Save/Delete/Export/Approve; data-changing requests are blocked in the browser."
+        )
+        self.interact_chk.toggled.connect(lambda _on: self._on_deep_toggled(self.deep_chk.isChecked()))
+        explore_row.addWidget(self.interact_chk)
         explore_row.addWidget(self.deep_chk)
         explore_row.addWidget(self.submit_chk)
         explore_row.addStretch()
@@ -463,7 +470,10 @@ class AITestingScreen(QWidget):
         self.pause_btn.setEnabled(running)
         self.stop_btn.setEnabled(running)
         self.deep_chk.setEnabled(not running)
-        self.submit_chk.setEnabled(self.deep_chk.isChecked() and not running)
+        self.interact_chk.setEnabled(not running)
+        self.submit_chk.setEnabled(
+            self.deep_chk.isChecked() and not self.interact_chk.isChecked() and not running
+        )
         if running:
             self.pause_btn.setText("Pause")
 
@@ -519,8 +529,9 @@ class AITestingScreen(QWidget):
         return run_settings, project_name, env_name
 
     def _on_deep_toggled(self, checked: bool) -> None:
-        self.submit_chk.setEnabled(checked and not self._running)
-        if not checked:
+        allowed = checked and not self.interact_chk.isChecked()  # "nothing is saved" excludes submitting data
+        self.submit_chk.setEnabled(allowed and not self._running)
+        if not allowed:
             self.submit_chk.setChecked(False)
 
     def _toggle_pass_visibility(self) -> None:
@@ -652,6 +663,7 @@ class AITestingScreen(QWidget):
         self.assertions_val.setText("0/0")
         self.duration_val.setText("0s")
         deep = self.deep_chk.isChecked()
+        interact = self.interact_chk.isChecked()
         submit_forms = deep and self.submit_chk.isChecked()
         if submit_forms and run_settings.execution.read_only:
             QMessageBox.information(
@@ -677,6 +689,7 @@ class AITestingScreen(QWidget):
                     event_callback=self._signals.event.emit,
                     deep=deep,
                     submit_forms=submit_forms,
+                    interact=interact,
                 )
                 if self.db is not None:
                     try:

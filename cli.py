@@ -61,6 +61,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Implies --deep and ALSO submits sample data to POST forms (creates test data - never use on production)",
     )
 
+    ex.add_argument(
+        "--interact", action="store_true",
+        help="Also try in-page Add/Edit/View buttons, search boxes and filters. Nothing is saved (writes are blocked).",
+    )
+
     rb = sub.add_parser("restore-backup", help="Restore a Backup ZIP (database, projects, reports) before run-suite")
     rb.add_argument("--zip", required=True, help="Path to a backup created by Settings -> Backup Data")
     return p
@@ -100,6 +105,7 @@ def run_explore(args: argparse.Namespace, settings: AppSettings, db: DatabaseMan
         event_callback=lambda ev: print(ev["text"]) if ev.get("type") == "log" else None,
         deep=bool(args.deep or args.submit_forms),
         submit_forms=bool(args.submit_forms),
+        interact=bool(args.interact),
     )
     db.save_execution_report(report, project_name=report.project_name, environment_name=args.env, test_case_id=None)
     if args.junit:

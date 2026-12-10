@@ -359,3 +359,17 @@ def test_explore_form_options_enable_rules() -> None:
         assert not ai.submit_chk.isChecked() and not ai.submit_chk.isEnabled()
     finally:
         win.close()
+
+
+def test_nothing_is_saved_option_excludes_submitting_data() -> None:
+    win = _screen()
+    try:
+        ai = win.ai_testing
+        ai.deep_chk.setChecked(True)
+        ai.submit_chk.setChecked(True)
+        ai.interact_chk.setChecked(True)
+        assert not ai.submit_chk.isChecked() and not ai.submit_chk.isEnabled()
+        ai.interact_chk.setChecked(False)
+        assert ai.submit_chk.isEnabled() and not ai.submit_chk.isChecked()
+    finally:
+        win.close()

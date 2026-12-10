@@ -10,7 +10,8 @@ from typing import Any, Callable
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from core.agent.form_tester import FormTester
+from core.agent.form_tester import FormCheck, FormTester
+from core.agent.interaction_tester import InteractionTester, WriteGuard
 from config.settings import AppSettings, REPORTS_DIR, SCREENSHOTS_DIR, STORAGE_DIR
 from core.browser.engine import BrowserEngine
 from core.models import (
@@ -227,9 +228,12 @@ class AuthenticatedMenuExplorer:
         event_callback: Callable[[dict[str, Any]], None] | None = None,
         deep: bool = False,
         submit_forms: bool = False,
+        interact: bool = False,
     ) -> ExecutionReport:
         """Visit every safe menu/tab. `deep` also exercises each screen's forms (see core/agent/form_tester.py);
-        `submit_forms` additionally allows data-changing (non-GET) submits, still subject to the safety policy."""
+        `submit_forms` additionally allows data-changing (non-GET) submits, still subject to the safety policy.
+        `interact` also tries in-page openers, search boxes and filters without saving anything (see
+        core/agent/interaction_tester.py); it forces `submit_forms` off."""
         run_id = uuid4().hex[:12]
         started_at = datetime.now().isoformat(timespec="seconds")
         t0 = time.monotonic()
@@ -262,9 +266,12 @@ class AuthenticatedMenuExplorer:
             )
 
         state_path = (STORAGE_DIR / "sessions" / f"{session_name}.json") if session_name else None
+        guard = WriteGuard()  # inert unless in-page interaction testing switches it on
         browser = BrowserEngine(
             config=self.settings.execution,
-            request_validator=lambda req_url, method, is_nav: safety.validate_network_request(req_url, method, is_nav).allowed,
+            request_validator=lambda req_url, method, is_nav: (
+                safety.validate_network_request(req_url, method, is_nav).allowed and guard.allows(req_url, method)
+            ),
             storage_state_path=state_path if (state_path and state_path.exists()) else None,
         )
         steps_log: list[ExecutionStepRecord] = []
@@ -291,7 +298,9 @@ class AuthenticatedMenuExplorer:
                 steps=steps_log,
                 console_errors=[SafetyPolicyEngine.mask_secrets(c, secrets) for c in browser.console_errors],
                 failed_requests=[
-                    SafetyPolicyEngine.mask_secrets(r, secrets) for r in (*browser.failed_requests, *browser.http_errors)
+                    SafetyPolicyEngine.mask_secrets(r, secrets)
+                    for r in (*browser.failed_requests, *browser.http_errors)
+                    if not guard.was_blocked(r)
                 ],
                 screenshots=[s for s in screenshots if s],
                 summary=summary,
@@ -368,6 +377,16 @@ class AuthenticatedMenuExplorer:
             menus_done = 0
             form_checks = 0
             form_skips = 0
+            interactions = 0
+            if interact:
+                submit_forms = False
+            clicker = (
+                InteractionTester(
+                    safety, guard, _PAGE_ERROR_RE, action_timeout_ms=self.settings.execution.action_timeout_ms
+                )
+                if interact
+                else None
+            )
             tester = (
                 FormTester(
                     safety,
@@ -379,25 +398,33 @@ class AuthenticatedMenuExplorer:
                 else None
             )
 
-            def run_form_checks(screen: str) -> None:
-                """Exercise the forms on the current screen and record each check as a goal + step."""
-                nonlocal clean_count, err_count, form_checks, form_skips
-                if tester is None:
-                    return
-                for chk in tester.test_screen(browser, screen, stop_ev):
+            def run_screen_checks(screen: str) -> None:
+                """Exercise forms (deep) and safe in-page controls (interact) on the current screen."""
+                nonlocal clean_count, err_count, form_checks, form_skips, interactions
+                found: list[tuple[str, FormCheck]] = []
+                if tester is not None:
+                    found += [("F", c) for c in tester.test_screen(browser, screen, stop_ev)]
+                if clicker is not None:
+                    found += [("I", c) for c in clicker.test_screen(browser, screen, stop_ev)]
+                for kind, chk in found:
                     if chk.skipped:
                         form_skips += 1
                     else:
-                        form_checks += 1
+                        if kind == "F":
+                            form_checks += 1
+                            number = form_checks
+                        else:
+                            interactions += 1
+                            number = interactions
                         if chk.ok:
                             clean_count += 1
                         else:
                             err_count += 1
                         goals.append(
                             Goal(
-                                goal_id=f"F{form_checks}",
+                                goal_id=f"{kind}{number}",
                                 description=chk.label,
-                                expected_result="Form behaves correctly without errors",
+                                expected_result="Behaves correctly without errors",
                                 actual_result=chk.detail,
                                 status=GoalStatus.COMPLETED if chk.ok else GoalStatus.FAILED,
                             )
@@ -405,7 +432,7 @@ class AuthenticatedMenuExplorer:
                     frec = ExecutionStepRecord(
                         step_number=len(steps_log) + 1,
                         phase="ACT",
-                        tool_name="form_test",
+                        tool_name="form_test" if kind == "F" else "interaction",
                         arguments={"screen": screen},
                         result_summary=f"[EXPLORE] {chk.label} -> {chk.detail}",
                         status="OK" if chk.ok else "ERROR",
@@ -431,7 +458,10 @@ class AuthenticatedMenuExplorer:
 
             if tester is not None:
                 log(f"[EXPLORE] Deep mode: testing forms ({'incl. submitting sample data' if submit_forms else 'no data-changing submits'}).")
-                run_form_checks("Home")
+            if clicker is not None:
+                log("[EXPLORE] Trying in-page buttons, search boxes and filters (nothing is saved).")
+            if tester is not None or clicker is not None:
+                run_screen_checks("Home")
             while idx < len(queue) and menus_done < max_menus:
                 if pause_ev.is_set() and not stop_ev.is_set():
                     emit({"type": "status", "text": "Explore paused..."})
@@ -496,7 +526,9 @@ class AuthenticatedMenuExplorer:
                     new_con = browser.console_errors[before_con:]
                     own_host = lambda s: bool(base_host) and base_host in s.lower()  # noqa: E731
                     new_http = [r for r in browser.http_errors[before_http:] if own_host(r)]
-                    new_net = [r for r in browser.failed_requests[before_net:] if own_host(r)]
+                    new_net = [
+                        r for r in browser.failed_requests[before_net:] if own_host(r) and not guard.was_blocked(r)
+                    ]
                     sample = str(info.get("sample", ""))
                     if left_host:
                         step_ok = False
@@ -583,8 +615,8 @@ class AuthenticatedMenuExplorer:
                         "url": browser.page.url,
                     }
                 )
-                if step_ok and tester is not None and not stop_ev.is_set():
-                    run_form_checks(lbl)
+                if step_ok and (tester is not None or clicker is not None) and not stop_ev.is_set():
+                    run_screen_checks(lbl)
                 if self.settings.execution.replay_step_delay_sec > 0 and not stop_ev.is_set():
                     stop_ev.wait(self.settings.execution.replay_step_delay_sec)
 
@@ -597,6 +629,10 @@ class AuthenticatedMenuExplorer:
             summary = f"Explored {menus_done} menu(s)/tab(s): {clean_count} clean, {err_count} with issues."
             if tester is not None:
                 summary += f" Form checks run: {form_checks} ({form_skips} skipped by safety/policy)."
+            if clicker is not None:
+                summary += f" In-page controls tried: {interactions}."
+                if guard.blocked:
+                    summary += f" {len(guard.blocked)} data-changing request(s) blocked."
             return build_report(final_status, summary)
         except Exception as exc:  # noqa: BLE001
             shot = browser.screenshot(SCREENSHOTS_DIR / f"{run_id}_fail.png")
