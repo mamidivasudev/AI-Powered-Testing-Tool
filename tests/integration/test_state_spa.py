@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import os
 import subprocess
 import sys
@@ -41,19 +42,30 @@ function office() {
     '<h1>Officers</h1><table><tr><td>A</td></tr></table>'; });
 }
 show('home');
+fetch('http://localhost:PORT/data').catch(() => {});
 </script></body></html>"""
+
+
+_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+)
 
 
 class _H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    hits: list[str] = []
+
     def do_GET(self):  # noqa: N802
+        self.hits.append(self.path)
         if self.path == "/slow":
             time.sleep(4)
-        data = PAGE.replace("PORT", str(self.server.server_address[1])).encode()
+        data, kind = PAGE.replace("PORT", str(self.server.server_address[1])).encode(), "text/html"
+        if self.path == "/pic.png":  # a real image: browsers refuse a page served as one from another host
+            data, kind = _PNG, "image/png"
         self.send_response(200)
-        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -86,7 +98,9 @@ def test_subtabs_survive_a_replaced_view_and_artifacts_are_not_failures(spa_url:
     assert not any("Show prices" in d for d in results)  # switches are never flipped
     assert sum("More for" in d for d in results) == 1  # one row menu, not one per row
     assert "localhost" in rep.summary and "Allowed Asset Hosts" in rep.summary
-    assert not any("pic.png" in r for r in rep.failed_requests)
+    assert "/pic.png" in _H.hits  # a third-party image is shown ...
+    assert "/data" not in _H.hits  # ... but data requests to unlisted hosts stay blocked
+    assert not any("pic.png" in r or "/data" in r for r in rep.failed_requests)
 
 
 def test_cli_prints_emoji_labels_when_output_is_piped_as_cp1252(spa_url: str) -> None:
@@ -120,6 +134,29 @@ def test_frames_may_come_from_asset_hosts_but_pages_may_not(spa_url: str) -> Non
             browser.page.goto(f"http://localhost:{port}/page")
     finally:
         browser.close()
+
+
+def test_closing_a_tab_never_releases_a_blocked_request(spa_url: str) -> None:
+    """The tab's request arrives while the driver is busy, then the tab is closed."""
+    s = AppSettings()
+    s.execution.headless = True
+    browser = BrowserEngine(config=s.execution, request_validator=lambda u, m, nav: "/data" not in u)
+    browser.start()
+    _H.hits.clear()
+    try:
+        browser.navigate(spa_url)
+        for delay in (0, 20, 50, 100) * 4:
+            with browser.page.expect_popup() as info:
+                browser.page.evaluate("u => window.open(u)", spa_url.replace("/admin", "/tab"))
+            tab = info.value
+            tab.wait_for_load_state()
+            tab.evaluate("d => { setTimeout(() => fetch('/data').catch(() => {}), d); }", delay)
+            time.sleep(0.15)
+            browser.close_tab(tab)
+            browser.page.wait_for_timeout(100)
+    finally:
+        browser.close()
+    assert "/data" not in _H.hits
 
 
 def test_row_label_groups_per_row_buttons() -> None:

@@ -86,7 +86,6 @@ class ExecutionConfig(BaseModel):
     allowed_asset_hosts: list[str] = Field(
         default_factory=lambda: [
             "*.gstatic.com", "*.googleapis.com", "*.firebaseio.com", "*.firebaseapp.com",
-            "res.cloudinary.com",  # common image CDN (assets only: never navigable)
             "www.google.com", "www.recaptcha.net",  # reCAPTCHA on login pages
         ]
     )

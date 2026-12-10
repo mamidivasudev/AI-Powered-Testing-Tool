@@ -287,6 +287,7 @@ class AuthenticatedMenuExplorer:
         browser = BrowserEngine(
             config=self.settings.execution,
             request_validator=allow_request,
+            load_third_party_visuals=True,
             storage_state_path=state_path if (state_path and state_path.exists()) else None,
         )
         steps_log: list[ExecutionStepRecord] = []
@@ -548,7 +549,7 @@ class AuthenticatedMenuExplorer:
                         opens_new_tab = blank_link or len(ctx.pages) > 1
                         for extra in ctx.pages[1:]:
                             try:
-                                extra.close()
+                                browser.close_tab(extra)
                             except Exception:  # noqa: BLE001
                                 pass
                     left_host = ""

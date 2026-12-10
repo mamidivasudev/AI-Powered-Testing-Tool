@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlsplit
 from playwright.sync_api import (
     Browser,
     BrowserContext,
@@ -39,11 +40,14 @@ class BrowserEngine:
         url_validator: Callable[[str], bool] | None = None,
         request_validator: Callable[[str, str, bool], bool] | None = None,
         storage_state_path: Path | None = None,
+        load_third_party_visuals: bool = False,
     ) -> None:
         self.config = config or ExecutionConfig()
         self._url_validator = url_validator
         self._request_validator = request_validator
         self._storage_state_path = storage_state_path
+        # Let pages show their images, fonts and styles from any host (CDNs differ per site).
+        self._load_third_party_visuals = load_third_party_visuals
         self._pw: Playwright | None = None
         self._browser: Browser | None = None
         self._context: BrowserContext | None = None
@@ -136,6 +140,16 @@ class BrowserEngine:
             if now >= deadline:
                 return not busy
 
+    def close_tab(self, tab: Page) -> None:
+        """Close an extra tab. Closing one while a request still waits for our allow/block decision
+        makes Chromium send it anyway, so stop the tab and answer everything pending first."""
+        try:
+            tab.evaluate("window.stop()")
+            self.page.wait_for_timeout(100)
+        except Exception:  # noqa: BLE001 - already closed or mid-navigation
+            pass
+        tab.close()
+
     def _on_dialog(self, dialog) -> None:  # type: ignore[no-untyped-def]
         """Record alert/confirm/prompt text as evidence, then dismiss (never auto-accept)."""
         try:
@@ -146,6 +160,21 @@ class BrowserEngine:
 
     def _on_new_page(self, new_page: Page) -> None:
         self._attach_page_listeners(new_page)
+
+    @staticmethod
+    def _is_third_party_visual(req: Any) -> bool:
+        """A read-only image/font/stylesheet from another host. Pages, scripts and data requests,
+        and anything on the app's own host, still go through the validator."""
+        try:
+            if req.method != "GET" or req.resource_type not in ("image", "font", "stylesheet"):
+                return False
+            target = urlsplit(req.url)
+            if target.scheme not in ("http", "https") or target.username or target.password:
+                return False
+            app = urlsplit(req.frame.page.url)
+            return bool(app.netloc) and target.netloc != app.netloc
+        except Exception:  # noqa: BLE001 - no frame yet: leave it to the validator
+            return False
 
     @staticmethod
     def _is_top_navigation(req: Any) -> bool:
@@ -161,7 +190,9 @@ class BrowserEngine:
     def _handle_route(self, route) -> None:  # type: ignore[no-untyped-def]
         req = route.request
         try:
-            if self._request_validator is not None:
+            if self._load_third_party_visuals and self._is_third_party_visual(req):
+                allowed = True
+            elif self._request_validator is not None:
                 allowed = self._request_validator(req.url, req.method, self._is_top_navigation(req))
             elif self._url_validator is not None:
                 allowed = self._url_validator(req.url)
