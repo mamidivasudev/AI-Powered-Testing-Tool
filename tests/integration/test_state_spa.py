@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -14,11 +17,11 @@ from core.models import ExecutionStatus
 
 PAGE = """<!doctype html><html><body>
 <header><a href="/store" target="_blank">View Store</a></header>
-<nav><button onclick="show('home')">Home</button><button onclick="show('master')">Master Data</button></nav>
+<nav><button onclick="show('home')">Home</button><button onclick="show('master')">Master Data</button><button onclick="menu()">&#128230; Low stock</button></nav>
 <main></main>
 <script>
 const views = {
-  home: '<h1>Home</h1><img src="http://localhost:PORT/pic.png">'
+  home: '<h1>Home</h1><img src="http://localhost:PORT/pic.png"><button role="switch">Show prices</button>'
       + '<button onclick="menu()">More for Anna</button> <button onclick="menu()">More for Ben</button>',
   master: '<h1>Master Data</h1><div role="tablist"><button role="tab" onclick="sub(1)">Sizes</button>'
       + '<button role="tab" onclick="sub(2)">Statuses</button></div>'
@@ -68,9 +71,20 @@ def test_subtabs_survive_a_replaced_view_and_artifacts_are_not_failures(spa_url:
     assert rep.status == ExecutionStatus.PASS, [(d, g.actual_result) for d, g in results.items()]
     assert "Open menu/tab 'Sizes'" in results and "Open menu/tab 'Statuses'" in results
     assert "new browser tab" in results["Open menu/tab 'View Store'"].actual_result
+    assert not any("Show prices" in d for d in results)  # switches are never flipped
     assert sum("More for" in d for d in results) == 1  # one row menu, not one per row
     assert "localhost" in rep.summary and "Allowed Asset Hosts" in rep.summary
     assert not any("pic.png" in r for r in rep.failed_requests)
+
+
+def test_cli_prints_emoji_labels_when_output_is_piped_as_cp1252(spa_url: str) -> None:
+    env = {**os.environ, "PYTHONIOENCODING": "cp1252"}
+    proc = subprocess.run(
+        [sys.executable, "cli.py", "explore", "--url", spa_url], capture_output=True, env=env, timeout=180
+    )
+    out = proc.stdout.decode("utf-8", "replace")
+    assert proc.returncode == 0, out + proc.stderr.decode("utf-8", "replace")
+    assert "\U0001f4e6 Low stock" in out
 
 
 def test_row_label_groups_per_row_buttons() -> None:

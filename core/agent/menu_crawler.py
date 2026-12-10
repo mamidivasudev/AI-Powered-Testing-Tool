@@ -521,6 +521,8 @@ class AuthenticatedMenuExplorer:
                         reopen(item.get("path", []))
                         loc = self._resolve_menu(browser, item)
                     browser._highlight_element(loc, f"Menu: {lbl[:18]}")
+                    # Known up front for links: the new tab itself can register late on a busy machine.
+                    blank_link = bool(loc.evaluate("el => el.closest('a')?.target === '_blank'"))
                     try:
                         loc.click(timeout=self.settings.execution.navigation_timeout_ms)
                     except Exception:  # noqa: BLE001
@@ -538,7 +540,7 @@ class AuthenticatedMenuExplorer:
                     # Close popups/new tabs a menu may have opened so `browser.page` stays the app page.
                     ctx = browser._context
                     if ctx is not None:
-                        opens_new_tab = len(ctx.pages) > 1
+                        opens_new_tab = blank_link or len(ctx.pages) > 1
                         for extra in ctx.pages[1:]:
                             try:
                                 extra.close()

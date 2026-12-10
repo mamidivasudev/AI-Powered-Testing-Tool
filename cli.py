@@ -124,6 +124,10 @@ def run_explore(args: argparse.Namespace, settings: AppSettings, db: DatabaseMan
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Page labels can hold any character (emoji included); piped Windows output is cp1252 and would crash.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     args = build_parser().parse_args(argv)
     if args.command == "restore-backup":
         from services.backup.service import BackupService

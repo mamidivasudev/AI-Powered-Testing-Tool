@@ -75,6 +75,8 @@ _COLLECT_CONTROLS_JS = (
       return;
     }
     if (type === 'submit' && el.closest('form')) return;
+    // On/off switches usually save the moment they are flipped.
+    if (el.getAttribute('role') === 'switch' || el.hasAttribute('aria-pressed') || el.hasAttribute('aria-checked')) return;
     const label = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('title') || '').trim().replace(/\\s+/g, ' ');
     if (!label || label.length > 40) return;
     out.push({kind: 'button', selector: cssPath(el), label, id: el.id || '',
@@ -273,7 +275,13 @@ class InteractionTester:
         self._reset(browser, ctl, screen_url, force_reload=bool(blocked), text_before=text_before)
         if blocked:
             method, url = blocked[0].split(" ", 1)
-            return FormCheck(title, True, f"{did}; tried to save data - BLOCKED ({method} {urlsplit(url).path[:60]})")
+            path = urlsplit(url).path
+            if any(urlsplit(b.split(" ", 1)[1]).path == path for b in self.guard.blocked[:blocked_before]):
+                # Apps (e.g. Firestore) keep retrying a refused write: do not pin it on this control.
+                note = "a write blocked earlier was seen again (possibly a retry) - still BLOCKED"
+            else:
+                note = f"tried to save data - BLOCKED ({method} {path[:60]})"
+            return FormCheck(title, True, f"{did}; {note}")
         return FormCheck(title, ok, did if ok else f"{did} -> {problem}")
 
     @staticmethod
