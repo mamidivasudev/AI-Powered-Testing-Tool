@@ -39,7 +39,7 @@ _SAFE_LABEL_RE = re.compile(
 _UNSAFE_LABEL_RE = re.compile(
     r"\b(save|submit|delete|remove|approve|reject|confirm|pay|refund|send|publish|import|export|download|upload|"
     r"log ?out|sign ?out|reset|clear|block|ban|activate|deactivate|disable|enable|archive|ship|dispatch|deliver|print|"
-    r"assign|invite|reply|sync|generate|apply|update|mark|cart|buy|duplicate|clone|restore|accept|decline|cancel order)",
+    r"assign|invite|reply|sync|generate|apply|update|mark|cart|buy|duplicate|clone|restore|accept|decline|cancel order|show all|hide|select all|toggle)",
     re.IGNORECASE,
 )
 

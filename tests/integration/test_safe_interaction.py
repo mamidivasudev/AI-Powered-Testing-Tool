@@ -116,7 +116,7 @@ def test_opener_buttons_are_allowed(label: str) -> None:
 
 @pytest.mark.parametrize(
     "label",
-    ["Save", "Delete", "Export CSV", "Add to cart", "Approve", "Create and publish", "Edit & Save", "Mark as paid", "Logout", "OK"],
+    ["Save", "Delete", "Export CSV", "Add to cart", "Approve", "Create and publish", "Edit & Save", "Mark as paid", "Logout", "OK", "Show all", "Hide optional", "Select all"],
 )
 def test_state_changing_or_unknown_buttons_are_refused(label: str) -> None:
     assert not is_safe_button(label)
