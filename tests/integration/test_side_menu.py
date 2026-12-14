@@ -16,8 +16,13 @@ PAGE = """<!doctype html><html><head><style>
 </style></head><body>
 <div class="row"><div class="c" id="burger"><svg width="24" height="24"></svg></div><b>Road Assets</b></div>
 <div class="row" id="tiles"></div>
+<nav><a href="#" id="cards">Cards</a> <a href="#" id="rep">Reports</a></nav>
 <main></main>
 <div id="panel"></div>
+<div id="pop" role="dialog" style="display:none;position:fixed;inset:0;background:#fff">
+<button aria-label="Close" id="hidden_x">x</button>
+<div style="position:absolute;top:0;left:0;width:100%;height:60px;background:#ddd">
+<button aria-label="Close" id="real_x">Close</button></div></div>
 <script>
 const $ = (s) => document.querySelector(s);
 function open_(title, body) { $('main').innerHTML = '<h1>' + title + '</h1>' + (body || '<table><tr><td>x</td></tr></table>');
@@ -35,6 +40,9 @@ group('Manage', [['Users'], ['Roles']]);
 group('Navigation', [['Quick Access', '<p>No Data Found</p>'], ['Video List']]);
 item($('#panel'), 'Logout', () => open_('LOGGED OUT'));
 ['PIS', 'NM', 'RIS', 'BMS', 'Delete'].forEach((n) => item($('#tiles'), n, () => open_(n + ' module')));
+$('#cards').onclick = (e) => { e.preventDefault(); $('#pop').style.display = 'block'; };
+$('#real_x').onclick = () => { $('#pop').style.display = 'none'; };
+$('#rep').onclick = (e) => { e.preventDefault(); open_('Reports'); };
 $('#burger').onclick = () => { $('#panel').style.display = $('#panel').style.display === 'block' ? 'none' : 'block'; };
 addEventListener('keydown', (e) => { if (e.key === 'Escape') $('#panel').style.display = 'none'; });
 </script></body></html>"""
@@ -78,3 +86,5 @@ def test_side_menu_groups_and_tiles_are_all_visited(app_url: str) -> None:
     assert "No Data Found" in results["Quick Access"] and "Quick Access" in rep.summary
     assert "menu group with 2 item(s)" in results["Manage"]
     assert "Delete" not in results and "Logout" not in results
+    # "Cards" leaves a full-screen pop-up that ignores Escape: it must be closed before the next menu.
+    assert "Reports (1 tables" in results["Reports"] and "Close" not in results

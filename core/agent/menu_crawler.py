@@ -25,7 +25,7 @@ from core.models import (
 from core.safety.policy import SafetyPolicyEngine
 
 _SKIP_MENU_RE = re.compile(
-    r"^\s*(\d+|next(\s+page)?|prev(ious)?(\s+page)?|first|last)\s*$"
+    r"^\s*(\d+|next(\s+page)?|prev(ious)?(\s+page)?|first|last|close|cancel|dismiss|×|✕)\s*$"
     r"|\b(log\s*out|sign\s*out|logout|signout|exit|delete|remove|drop|truncate|destroy|purge|deactivate|terminate|reset)\b",
     re.IGNORECASE,
 )
@@ -576,6 +576,9 @@ class AuthenticatedMenuExplorer:
                     except Exception:  # noqa: BLE001
                         # An earlier action replaced the view that held this item: start over and walk back.
                         reopen(item.get("path", []))
+                        loc = self._reach(browser, item)
+                    if not menu_discovery.close_popup(browser, loc):
+                        reopen(item.get("path", []))  # the pop-up will not close: start over and walk back
                         loc = self._reach(browser, item)
                     browser._highlight_element(loc, f"Menu: {lbl[:18]}")
                     url_before = browser.page.url

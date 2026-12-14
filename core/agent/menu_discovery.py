@@ -3,6 +3,7 @@ groups made of clickable <div>s, and rows of module tiles. Nothing here is speci
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from core.browser.engine import BrowserEngine
@@ -126,3 +127,38 @@ def open_side_menu(browser: BrowserEngine) -> list[dict[str, Any]]:
         except Exception:  # noqa: BLE001
             browser.page.keyboard.press("Escape")
     return []
+
+
+_DIALOGS = '[role="dialog"]:visible, [aria-modal="true"]:visible, .modal:visible'
+_CLOSE_NAME_RE = re.compile(r"^\s*(close|cancel|dismiss|×|✕)\s*$", re.IGNORECASE)
+
+
+def _clickable(loc: Any, timeout: int) -> bool:
+    try:
+        loc.click(trial=True, timeout=timeout)  # all click checks (nothing on top), without clicking
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def close_popup(browser: BrowserEngine, loc: Any) -> bool:
+    """Close whatever covers `loc`, usually a pop-up an earlier click left open. True once it can be clicked."""
+    if _clickable(loc, 1500):
+        return True
+    browser.page.keyboard.press("Escape")
+    browser.page.wait_for_timeout(300)
+    if _clickable(loc, 500):
+        return True
+    dialogs = browser.page.locator(_DIALOGS)
+    buttons = dialogs.get_by_role("button", name=_CLOSE_NAME_RE).or_(
+        dialogs.locator('.btn-close, .close, [data-dismiss="modal"], [data-bs-dismiss="modal"]')
+    )
+    for i in range(min(buttons.count(), 6)):
+        try:
+            buttons.nth(i).click(timeout=800)  # a close button that is itself covered just fails
+        except Exception:  # noqa: BLE001
+            continue
+        browser.page.wait_for_timeout(300)
+        if _clickable(loc, 500):
+            return True
+    return False
