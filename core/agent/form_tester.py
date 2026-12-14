@@ -29,7 +29,10 @@ function cssPath(el) {
   const parts = [];
   let cur = el;
   while (cur && cur.nodeType === 1 && cur.tagName.toLowerCase() !== 'html') {
-    if (cur.id && /^[a-zA-Z_][\\w-]*$/.test(cur.id)) { parts.unshift('#' + cur.id); break; }
+    // Some apps repeat an id: use it only when it names this one element.
+    if (cur.id && /^[a-zA-Z_][\\w-]*$/.test(cur.id) && document.querySelectorAll('#' + cur.id).length === 1) {
+      parts.unshift('#' + cur.id); break;
+    }
     let idx = 1, sib = cur.previousElementSibling;
     while (sib) { if (sib.tagName === cur.tagName) idx++; sib = sib.previousElementSibling; }
     parts.unshift(cur.tagName.toLowerCase() + ':nth-of-type(' + idx + ')');

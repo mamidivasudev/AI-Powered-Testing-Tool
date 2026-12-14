@@ -412,7 +412,7 @@ class AuthenticatedMenuExplorer:
             tile_count = 0
             empty_screens: list[str] = []
 
-            def fresh(found: list[dict[str, Any]], tile: bool = False) -> list[dict[str, Any]]:
+            def fresh(found: list[dict[str, Any]], tile: bool = False, side: bool = False) -> list[dict[str, Any]]:
                 """Safe entries not queued yet."""
                 nonlocal tile_count
                 out = []
@@ -425,6 +425,9 @@ class AuthenticatedMenuExplorer:
                     # Tiles are guessed from layout, so hold them to the stricter button rules.
                     if tile and (_UNSAFE_LABEL_RE.search(label) or tile_count >= 25):
                         continue
+                    # In a side list a lone action word ("Approve") is a command, not a page.
+                    if side and len(label.split()) == 1 and _UNSAFE_LABEL_RE.search(label):
+                        continue
                     visited_keys.add(key)
                     tile_count += tile
                     out.append(entry)
@@ -432,6 +435,7 @@ class AuthenticatedMenuExplorer:
 
             queue += fresh(browser.page.evaluate(_COLLECT_MENUS_JS) or [])
             queue += fresh(menu_discovery.tiles(browser), tile=True)
+            queue += fresh(menu_discovery.side_list(browser), side=True)
             panel_items = fresh(menu_discovery.open_side_menu(browser))
             if panel_items:
                 log(f"[EXPLORE] Opened the side menu: {len(panel_items)} item(s).")
@@ -671,6 +675,7 @@ class AuthenticatedMenuExplorer:
                             detail = f"Opened a menu group with {len(sub_items)} item(s)"
                     sub_items += fresh(browser.page.evaluate(_COLLECT_MENUS_JS) or [])
                     sub_items += fresh(menu_discovery.tiles(browser), tile=True)
+                    sub_items += fresh(menu_discovery.side_list(browser), side=True)
                     for sub in sub_items:
                         sub["path"] = [*item.get("path", []), item]
                     if info.get("empty") and step_ok and not only_expanded and not opens_new_tab:

@@ -49,11 +49,14 @@ addEventListener('keydown', (e) => { if (e.key === 'Escape') $('#panel').style.d
 
 
 class _H(BaseHTTPRequestHandler):
+    requests: list[str] = []
+
     def log_message(self, *a):
         pass
 
     def do_GET(self):  # noqa: N802
-        data = PAGE.encode()
+        _H.requests.append(self.path)
+        data = (REPORTS_PAGE if self.path.startswith("/reports") else PAGE).encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.send_header("Content-Length", str(len(data)))
@@ -70,6 +73,72 @@ def app_url():
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+REPORTS_PAGE = """<!doctype html><html><head><style>
+.c { cursor: pointer; padding: 6px; } .list { position: absolute; left: 0; top: 40px; width: 180px; }
+main { margin-left: 220px; } .dd { display: inline-block; border: 1px solid #999; min-width: 120px; cursor: pointer; }
+</style></head><body>
+<div class="list" id="list"></div><main></main>
+<ul role="listbox" id="names" style="display:none;margin-left:220px"></ul>
+<ul role="listbox" id="opts" style="display:none;margin-left:220px"></ul>
+<script>
+fetch('/loaded');
+const $ = (s) => document.querySelector(s);
+function show(name) {
+  $('main').innerHTML = '<h1>' + name + '</h1><label id="l">District</label> '
+    + '<div class="dd" role="button" aria-haspopup="listbox" aria-labelledby="l v" id="v">&#8203;</div> '
+    + '<div><label>Officer</label><div role="combobox"><input id="combo" autocomplete="off"></div></div>'
+    + '<div><label>Post</label><div role="combobox"><input id="combo" autocomplete="off"></div></div>'
+    + '<label><input type="checkbox" id="sub"> Include subordinates</label>'
+    + '<div class="form-switch"><input type="checkbox" id="sw"> Live mode</div>'
+    + '<button type="button" id="go">SEARCH</button><p id="res">No data found</p>'
+    + '<table><tbody><tr><td><input type="checkbox" id="row"></td></tr></tbody></table>';
+  document.querySelectorAll('input[type=checkbox]').forEach((c) => { c.onchange = () => fetch('/box/' + c.id + '/' + c.checked); });
+  document.querySelectorAll('input').forEach((i) => { i.onclick = () => {
+    const ul = $('#names'); ul.innerHTML = ''; ul.style.display = 'block';
+    const li = document.createElement('li'); li.setAttribute('role', 'option');
+    li.textContent = i.closest('[role=combobox]').previousElementSibling.textContent + ' one';
+    li.onclick = () => { i.value = li.textContent; ul.style.display = 'none'; }; ul.appendChild(li); }; });
+  $('#v').onclick = () => { $('#opts').style.display = 'block'; };
+  $('#go').onclick = () => { $('#res').textContent = 'Result for ' + name + ' ' + $('#v').textContent; };
+}
+['East', 'West'].forEach((n) => { const li = document.createElement('li'); li.setAttribute('role', 'option');
+  li.textContent = n; li.onclick = () => { $('#v').textContent = n; $('#opts').style.display = 'none'; };
+  $('#opts').appendChild(li); });
+['Summary Reports', 'Yearly Report', 'Duplicate Posts', 'Approve'].forEach((n) => {
+  const d = document.createElement('div'); d.className = 'c'; d.textContent = n; d.onclick = () => show(n);
+  $('#list').appendChild(d); });
+show('Summary Reports');
+</script></body></html>"""
+
+
+def test_left_side_list_and_custom_dropdowns_are_checked_on_every_screen(app_url: str) -> None:
+    s = AppSettings()
+    s.execution.headless = True
+    s.execution.replay_step_delay_sec = 0.0
+    s.execution.allowed_hosts = [app_url.split("//", 1)[1].split("/", 1)[0]]
+    url = app_url.replace("/dashboard", "/reports")
+    _H.requests.clear()
+    rep = AuthenticatedMenuExplorer(s).run(url=url, interact=True)
+    assert _H.requests.count("/loaded") == 1, _H.requests  # Search and dropdowns never reload the app
+
+    names = [g.description for g in rep.goals]
+    for screen in ("Summary Reports", "Yearly Report", "Duplicate Posts"):
+        assert f"Open menu/tab '{screen}'" in names, (screen, names)
+    assert not any("Approve" in n for n in names)
+    picked = [g for g in rep.goals if "District" in g.description and "picked" in g.actual_result]
+    searched = [g for g in rep.goals if "SEARCH" in g.description]
+    assert len(picked) >= 3 and len(searched) >= 3, [(g.description, g.actual_result) for g in rep.goals]
+    # The filter checkbox is ticked and put back; the switch and the table-row checkbox are left alone.
+    boxes = [p for p in _H.requests if p.startswith("/box/")]
+    assert set(boxes) == {"/box/sub/true", "/box/sub/false"}, boxes
+    assert boxes.count("/box/sub/true") == boxes.count("/box/sub/false") >= 3, boxes
+    assert any("Include subordinates" in g.description and "pressed Search" in g.actual_result for g in rep.goals)
+    # Both type-to-search dropdowns, although the page gives their inputs the same id.
+    for field in ("Officer", "Post"):
+        hits = [g for g in rep.goals if f"/ {field}'" in g.description and f"picked '{field} one'" in g.actual_result]
+        assert len(hits) >= 3, (field, [(g.description, g.actual_result) for g in rep.goals])
 
 
 def test_side_menu_groups_and_tiles_are_all_visited(app_url: str) -> None:

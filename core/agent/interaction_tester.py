@@ -2,9 +2,10 @@
 
 Two independent layers keep this non-destructive:
 
-1. **Allow-list of controls** - only openers/viewers (Add, New, Edit, View, Filter, date pickers...), search boxes and
-   filter dropdowns outside tables are used. Save/Delete/Export/Approve/... buttons, per-row dropdowns, checkboxes
-   and toggles are never touched, and inside an opened pop-up only Close/Cancel/Escape is used.
+1. **Allow-list of controls** - only openers/viewers (Add, New, Edit, View, Filter, date pickers...), search boxes,
+   filter dropdowns outside tables and filter checkboxes (next to a dropdown or a Search button; ticked, searched and
+   unticked) are used. Save/Delete/Export/Approve/... buttons, per-row dropdowns and checkboxes, switches and other
+   checkboxes are never touched, and inside an opened pop-up only Close/Cancel/Escape is used.
 2. **Write guard** - while interacting, requests that would change data are aborted in the browser, whatever the
    button is called. If anything was ever blocked, the guard stays on for the rest of the run so that an SDK retry
    cannot deliver the write later.
@@ -33,7 +34,7 @@ _WRITE_PATH_RE = re.compile(r"(/write/channel|:commit|:batchwrite|create|update|
 
 _SAFE_LABEL_RE = re.compile(
     r"^\W*(add|new|create|edit|view|details?|show|filters?|columns?|sort|more|preview|manage|expand|collapse|info|help|"
-    r"all time|today|this (week|month|year)|date|options)\b",
+    r"all time|today|this (week|month|year)|date|options|search)\b",
     re.IGNORECASE,
 )
 _UNSAFE_LABEL_RE = re.compile(
@@ -60,6 +61,36 @@ _COLLECT_CONTROLS_JS = (
     const type = (el.getAttribute('type') || '').toLowerCase();
     const hint = [el.getAttribute('placeholder'), el.getAttribute('aria-label'), el.getAttribute('name'), el.id].join(' ');
     const inRow = !!el.closest('tbody tr, [role=row]');
+    const addDropdown = (text) => {
+      const name = text.trim().replace(/\\s+/g, ' ').slice(0, 40);
+      const same = out.filter((c) => c.kind === 'listbox' && c.field === name).length;
+      out.push({kind: 'listbox', selector: cssPath(el), field: name, label: same ? name + ' (' + (same + 1) + ')' : name});
+    };
+    // Filter checkboxes only: beside a dropdown or a Search button, not in a row, not an on/off switch.
+    if (tag === 'input' && type === 'checkbox') {
+      if (inRow || el.getAttribute('role') === 'switch') return;
+      for (let box = el, n = 0; box && n < 3; box = box.parentElement, n++)
+        if (/MuiSwitch|(^|[\\s_-])(switch|toggle)([\\s_-]|$)/i.test(box.getAttribute('class') || '')) return;
+      let filterBar = false;
+      for (let box = el.parentElement, n = 0; box && box !== document.body && n < 5 && !filterBar; box = box.parentElement, n++)
+        filterBar = !!box.querySelector('select, [aria-haspopup=listbox], [role=combobox]')
+          || [...box.querySelectorAll('button')].some((b) => /^\\s*(search|filter)\\s*$/i.test(b.innerText));
+      if (!filterBar) return;
+      const name = (el.labels?.[0]?.innerText || el.closest('label')?.innerText || el.getAttribute('aria-label')
+        || el.parentElement?.parentElement?.innerText || 'checkbox').trim().replace(/\\s+/g, ' ').slice(0, 40);
+      out.push({kind: 'checkbox', selector: cssPath(el), label: name});
+      return;
+    }
+    // Type-to-search dropdowns (autocomplete / combo box): a text input that offers a list.
+    if (tag === 'input' && !['hidden', 'checkbox', 'radio'].includes(type) && !el.readOnly
+        && (el.getAttribute('aria-autocomplete') || el.getAttribute('role') === 'combobox' || el.closest('[role=combobox]'))) {
+      if (inRow) return;
+      let field = '';
+      for (let box = el.parentElement, n = 0; box && n < 3 && !field; box = box.parentElement, n++)
+        field = box.querySelector('label')?.innerText || '';
+      addDropdown(field || el.getAttribute('aria-label') || el.getAttribute('placeholder') || 'dropdown ' + (out.length + 1));
+      return;
+    }
     if (tag === 'input') {
       const isSearch = type === 'search' || (['', 'text'].includes(type) && /search|filter/i.test(hint));
       if (isSearch && !inRow) out.push({kind: 'search', selector: cssPath(el),
@@ -77,6 +108,17 @@ _COLLECT_CONTROLS_JS = (
     if (type === 'submit' && el.closest('form')) return;
     // On/off switches usually save the moment they are flipped.
     if (el.getAttribute('role') === 'switch' || el.hasAttribute('aria-pressed') || el.hasAttribute('aria-checked')) return;
+    // Custom dropdowns (e.g. Material UI) are named by their field label, not by the chosen value.
+    if (el.getAttribute('aria-haspopup') === 'listbox') {
+      if (inRow) return;
+      const ids = (el.getAttribute('aria-labelledby') || '').split(' ').filter((i) => i && i !== el.id);
+      const field = ids.map((i) => document.getElementById(i)?.innerText || '').join(' ').trim()
+        || (el.id && document.querySelector('label[for="' + CSS.escape(el.id) + '"]')?.innerText)
+        || el.parentElement?.parentElement?.querySelector('label')?.innerText
+        || el.getAttribute('aria-label') || el.innerText.replace(/\\u200b/g, '').trim() || 'dropdown ' + (out.length + 1);
+      addDropdown(field);
+      return;
+    }
     const label = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('title') || '').trim().replace(/\\s+/g, ' ');
     if (!label || label.length > 40) return;
     out.push({kind: 'button', selector: cssPath(el), label, id: el.id || '',
@@ -138,9 +180,14 @@ def row_label(label: str) -> str:
     return re.sub(r"\s+for\s+.+$", "", label, flags=re.IGNORECASE)
 
 
-def _seen_key(ctl: dict[str, Any]) -> tuple[str, str]:
-    """Same control on another screen; per-row buttons match by their shared label alone."""
+def _seen_key(ctl: dict[str, Any], screen: str = "") -> tuple[str, str]:
+    """Same control on another screen; per-row buttons match by their shared label alone.
+
+    Filters and Search belong to their screen (each report has its own data), so they are tried on every one.
+    """
     base = row_label(ctl["label"])
+    if ctl["kind"] != "button" or base.strip().lower() == "search":
+        return (base, f"{screen}|{ctl['selector']}")
     return (base, "" if base != ctl["label"] else ctl["selector"])
 
 
@@ -159,7 +206,7 @@ class InteractionTester:
         safety: SafetyPolicyEngine,
         guard: WriteGuard,
         error_re: re.Pattern[str],
-        max_actions: int = 8,
+        max_actions: int = 25,
         action_timeout_ms: int = 5000,
     ) -> None:
         self.safety = safety
@@ -194,7 +241,7 @@ class InteractionTester:
                         c
                         for c in controls
                         if (c["kind"], row_label(c["label"])) not in done
-                        and _seen_key(c) not in self.seen
+                        and _seen_key(c, screen) not in self.seen
                         and self._usable(c)
                     ),
                     None,
@@ -202,7 +249,7 @@ class InteractionTester:
                 if ctl is None:
                     break
                 done.add((ctl["kind"], row_label(ctl["label"])))
-                self.seen.add(_seen_key(ctl))
+                self.seen.add(_seen_key(ctl, screen))
                 results.append(self._exercise(browser, ctl, f"{screen} / {ctl['label']}", screen_url))
             browser.page.wait_for_timeout(300)  # let late requests hit the guard before it is released
         finally:
@@ -211,8 +258,10 @@ class InteractionTester:
 
     # ----------------------------------------------------------------- helpers
     def _usable(self, ctl: dict[str, Any]) -> bool:
-        if ctl["kind"] == "search":
+        if ctl["kind"] in ("search", "listbox"):
             return True
+        if ctl["kind"] == "checkbox":
+            return not _UNSAFE_LABEL_RE.search(ctl["label"])
         if ctl["kind"] == "select":
             return bool(ctl["options"])
         if not is_safe_button(ctl["label"], ctl["popup"]):
@@ -232,7 +281,7 @@ class InteractionTester:
 
     def _exercise(self, browser: BrowserEngine, ctl: dict[str, Any], name: str, screen_url: str) -> FormCheck:
         kind = ctl["kind"]
-        title = {"search": f"Search box '{name}'", "select": f"Filter '{name}'", "button": f"Button '{name}'"}[kind]
+        title = {"search": f"Search box '{name}'", "select": f"Filter '{name}'", "listbox": f"Filter '{name}'", "checkbox": f"Checkbox '{name}'", "button": f"Button '{name}'"}[kind]
         before = (len(browser.console_errors), len(browser.http_errors), len(browser.failed_requests))
         blocked_before = len(self.guard.blocked)
         page = browser.page
@@ -253,6 +302,19 @@ class InteractionTester:
                     loc.select_option(value, timeout=self.timeout)
                     self._settle(browser)
                 did = f"tried {len(tried)} option(s)"
+            elif kind == "checkbox":
+                ctl["was_checked"] = loc.is_checked()
+                loc.click(timeout=self.timeout)
+                self._settle(browser)
+                did = "unticked it" if ctl["was_checked"] else "ticked it"
+                search = page.get_by_role("button", name=re.compile(r"^\s*search\s*$", re.IGNORECASE))
+                if search.count() and search.first.is_visible():
+                    search.first.click(timeout=self.timeout)
+                    self._settle(browser)
+                    did += ", pressed Search"
+                did += ", then put it back"
+            elif kind == "listbox":
+                did = self._pick_option(browser, loc)
             else:
                 loc.click(timeout=self.timeout)
                 self._settle(browser)
@@ -283,6 +345,25 @@ class InteractionTester:
                 note = f"tried to save data - BLOCKED ({method} {path[:60]})"
             return FormCheck(title, True, f"{did}; {note}")
         return FormCheck(title, ok, did if ok else f"{did} -> {problem}")
+
+    def _pick_option(self, browser: BrowserEngine, loc: Any) -> str:
+        """Open a custom dropdown and choose one other value (the write guard is on)."""
+        loc.click(timeout=self.timeout)
+        self._settle(browser)
+        options = browser.page.locator('[role="option"]:visible')
+        if options.count() == 0:  # some combo boxes open only from the keyboard
+            loc.press("ArrowDown", timeout=self.timeout)
+            self._settle(browser)
+        total = options.count()
+        for n in range(min(total, 10)):
+            option = options.nth(n)
+            value = option.inner_text().replace("\u200b", "").strip()
+            if not value or option.get_attribute("aria-selected") == "true" or _UNSAFE_LABEL_RE.search(value):
+                continue
+            option.click(timeout=self.timeout)
+            self._settle(browser)
+            return f"{total} option(s), picked '{value[:30]}'"
+        return f"opened it: {total} option(s), none to pick"
 
     @staticmethod
     def _settle(browser: BrowserEngine) -> None:
@@ -339,6 +420,8 @@ class InteractionTester:
                 page.locator(ctl["selector"]).first.fill("", timeout=1500)
             elif ctl["kind"] == "select":
                 page.locator(ctl["selector"]).first.select_option(ctl["value"], timeout=1500)
+            elif ctl["kind"] == "checkbox" and "was_checked" in ctl:
+                page.locator(ctl["selector"]).first.set_checked(ctl["was_checked"], timeout=1500)
         except Exception:  # noqa: BLE001
             pass
         try:
@@ -355,6 +438,8 @@ class InteractionTester:
                 return
             page.keyboard.press("Escape")
             page.wait_for_timeout(300)
+            if ctl["label"].strip().lower() == "search" and not page.evaluate(_OVERLAY_JS):
+                return  # new results are the point of Search: no need to reload the app
             if page.evaluate(_OVERLAY_JS) or self._changed(browser, text_before):
                 close = page.locator(_CLOSE_SELECTOR).last
                 if close.count():

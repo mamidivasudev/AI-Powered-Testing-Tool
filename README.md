@@ -56,7 +56,8 @@ console errors, error/blank pages. An HTTP 4xx or an app validation message is *
 Add `--interact` (CLI) or tick **Auto Explore: also try buttons & filters** (desktop) to go beyond menus on live admin panels:
 Add / New / Edit / View / Filter / date buttons are opened and closed again (Close, Cancel or Escape), search boxes get
 `autotest`, and filter dropdowns outside tables are switched and restored. Save, Delete, Export, Approve and similar buttons,
-per-row dropdowns, checkboxes and toggles are never touched.
+per-row dropdowns and checkboxes, and on/off switches are never touched. A filter checkbox (next to a dropdown or a
+Search button) is ticked, searched and put back.
 
 Nothing is saved: while clicking, data-changing requests (PUT/PATCH/DELETE and non-search POSTs, including Firestore writes)
 are blocked in the browser and reported as *"tried to save data - BLOCKED"*. After any block the guard stays on for the rest

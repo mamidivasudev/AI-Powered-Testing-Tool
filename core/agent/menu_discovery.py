@@ -65,6 +65,27 @@ _TILES_JS = (
 }"""
 )
 
+# A column of 3+ clickable entries down the left edge: a section's own menu (e.g. a list of reports).
+_SIDE_LIST_JS = (
+    "() => {" + _HELPERS_JS + r"""
+  const groups = new Map();
+  for (const el of targets(document.body)) {
+    if (el.closest('table, [role=row], form, [role=dialog], [role=menu], [role=listbox], .modal, nav, header, label')) continue;
+    if (el.hasAttribute('aria-haspopup') || el.querySelector('input, select')) continue;
+    const r = el.getBoundingClientRect(), label = text(el);
+    if (!label || label.length > 60 || /^[\d\W]+$/.test(label)) continue;
+    if (r.left > innerWidth * 0.3 || r.width > innerWidth * 0.35) continue;
+    let box = el.parentElement;
+    if (box && box.children.length === 1) box = box.parentElement;
+    const key = cssPath(box) + '@' + Math.round(r.left / 10);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push({top: Math.round(r.top), entry: entry(el)});
+  }
+  return [...groups.values()].filter((g) => new Set(g.map((i) => i.top)).size >= 3)
+    .flat().map((i) => i.entry);
+}"""
+)
+
 # Icon-only controls at the top of the page that look like they open a menu, best guess first.
 _OPENERS_JS = (
     "() => {" + _HELPERS_JS + r"""
@@ -91,6 +112,10 @@ def clickables(browser: BrowserEngine, root: str | None = None) -> list[dict[str
 
 def tiles(browser: BrowserEngine) -> list[dict[str, Any]]:
     return list(browser.page.evaluate(_TILES_JS) or [])
+
+
+def side_list(browser: BrowserEngine) -> list[dict[str, Any]]:
+    return list(browser.page.evaluate(_SIDE_LIST_JS) or [])
 
 
 def _common_ancestor(selectors: list[str]) -> str | None:
