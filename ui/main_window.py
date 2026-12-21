@@ -125,6 +125,7 @@ class MainWindow(QMainWindow):
             "History",
             "Reports",
             "Safety",
+            "User Manual",
         ]
         self.settings_screen = SettingsScreen(
             self.settings,
@@ -136,6 +137,8 @@ class MainWindow(QMainWindow):
             on_nav_visibility_change=self.set_nav_visibility,
         )
 
+        from ui.screens.user_manual import ManualScreen
+        self.user_manual = ManualScreen(self.settings)
         screens = [
             ("Dashboard", "dashboard", self.dashboard),
             ("AI Test Assistant", "ai_testing", self.ai_testing),
@@ -147,6 +150,7 @@ class MainWindow(QMainWindow):
             ("Reports", "reports", self.reports),
             ("Safety", "safety", self.safety),
             ("Settings", "settings", self.settings_screen),
+            ("User Manual", "reports", self.user_manual),
         ]
 
         self._nav_buttons: list[tuple[QPushButton, str]] = []
@@ -257,6 +261,10 @@ class MainWindow(QMainWindow):
             self.setStyleSheet(qss)
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
+        if self.user_manual.busy():
+            self.user_manual.stop()
+            event.ignore()
+            return
         self.ai_testing.cleanup()
         self.test_suites.cleanup()
         super().closeEvent(event)

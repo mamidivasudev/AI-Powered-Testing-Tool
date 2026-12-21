@@ -41,7 +41,13 @@ class BrowserEngine:
         request_validator: Callable[[str, str, bool], bool] | None = None,
         storage_state_path: Path | None = None,
         load_third_party_visuals: bool = False,
+        channel: str | None = None,
+        max_response_bytes: int = 0,
     ) -> None:
+        self._channel = channel
+        # 0 = off. Otherwise one XHR/fetch reply announced as bigger than this is cancelled: a page that tries to
+        # draw hundreds of thousands of rows freezes the browser for minutes and fills the machine's memory.
+        self._max_response_bytes = max_response_bytes
         self.config = config or ExecutionConfig()
         self._url_validator = url_validator
         self._request_validator = request_validator
@@ -58,6 +64,7 @@ class BrowserEngine:
         # "<status> <METHOD> <url>" for document/XHR/fetch responses with status >= 400.
         self.http_errors: list[str] = []
         self.dialogs: list[str] = []
+        self.oversized: list[str] = []  # "<size> MB <METHOD> <url>" of replies cancelled for being too large
         self._pending: dict[Any, float] = {}  # XHR/fetch still waiting for an answer -> start time
         self._tracing = False
 
@@ -78,7 +85,7 @@ class BrowserEngine:
             return
         self._pw = sync_playwright().start()
         launcher = getattr(self._pw, self.config.browser_type, self._pw.chromium)
-        self._browser = launcher.launch(headless=self.config.headless)
+        self._browser = launcher.launch(headless=self.config.headless, **({"channel": self._channel} if self._channel else {}))
         ctx_kwargs: dict[str, Any] = {
             "service_workers": "block",
             "accept_downloads": False,
@@ -234,6 +241,11 @@ class BrowserEngine:
         try:
             if resp.status >= 400 and resp.request.resource_type in ("document", "xhr", "fetch"):
                 self.http_errors.append(f"{resp.status} {resp.request.method} {resp.url}")
+            if self._max_response_bytes and resp.request.resource_type in ("xhr", "fetch"):
+                size = int(resp.headers.get("content-length") or 0)
+                if size > self._max_response_bytes:
+                    self.oversized.append(f"{size / 1e6:.1f} MB {resp.request.method} {resp.url}")
+                    resp.frame.evaluate("window.stop()")  # aborts the fetch before the page tries to draw it
         except Exception:  # noqa: BLE001
             pass
 

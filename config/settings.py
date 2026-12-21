@@ -76,6 +76,10 @@ class ExecutionConfig(BaseModel):
     max_actions: int = Field(
         default_factory=lambda: int(os.getenv("RECORDONCE_MAX_ACTIONS", "50"))
     )
+    # Auto Explore cancels one XHR/fetch reply bigger than this (MB): drawing it would freeze the browser. 0 = off.
+    max_response_mb: float = Field(
+        default_factory=lambda: float(os.getenv("RECORDONCE_MAX_RESPONSE_MB", "20"))
+    )
     max_duration_sec: float = Field(
         default_factory=lambda: float(os.getenv("RECORDONCE_MAX_DURATION_SEC", "180"))
     )

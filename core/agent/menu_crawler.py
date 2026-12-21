@@ -271,12 +271,16 @@ class AuthenticatedMenuExplorer:
         deep: bool = False,
         submit_forms: bool = False,
         interact: bool = False,
+        manual: Any = None,
     ) -> ExecutionReport:
         """Visit every safe menu/tab. `deep` also exercises each screen's forms (see core/agent/form_tester.py);
         `submit_forms` additionally allows data-changing (non-GET) submits, still subject to the safety policy.
         `interact` also tries in-page openers, search boxes and filters without saving anything (see
         core/agent/interaction_tester.py); it forces `submit_forms` off."""
         run_id = uuid4().hex[:12]
+        if manual is not None:
+            deep = submit_forms = interact = False
+            session_name = None
         started_at = datetime.now().isoformat(timespec="seconds")
         t0 = time.monotonic()
         stop_ev = stop_event or threading.Event()
@@ -310,8 +314,12 @@ class AuthenticatedMenuExplorer:
         state_path = (STORAGE_DIR / "sessions" / f"{session_name}.json") if session_name else None
         guard = WriteGuard()  # inert unless in-page interaction testing switches it on
         policy_blocked: set[str] = set()  # sub-resources refused by our own asset allow-list
+        manual_blocked: set[str] = set()  # requests the User Manual scan refused (writes, other sites)
 
         def allow_request(req_url: str, method: str, is_nav: bool) -> bool:
+            if manual is not None and not manual.allow(req_url, method):
+                manual_blocked.add(f"{method} {req_url}")  # our own doing: never blame the page for it
+                return False
             if not safety.validate_network_request(req_url, method, is_nav).allowed:
                 if not is_nav:
                     policy_blocked.add(f"{method} {req_url}")
@@ -320,9 +328,14 @@ class AuthenticatedMenuExplorer:
         browser = BrowserEngine(
             config=self.settings.execution,
             request_validator=allow_request,
-            load_third_party_visuals=True,
+            load_third_party_visuals=manual is None,
+            max_response_bytes=int(self.settings.execution.max_response_mb * 1_000_000),
+            channel=manual.channel if manual else None,
             storage_state_path=state_path if (state_path and state_path.exists()) else None,
         )
+        def evidence(path):
+            return "" if manual else browser.screenshot(path)
+
         steps_log: list[ExecutionStepRecord] = []
         goals: list[Goal] = []
         screenshots: list[str] = []
@@ -351,16 +364,18 @@ class AuthenticatedMenuExplorer:
                 console_errors=[
                     SafetyPolicyEngine.mask_secrets(c, secrets)
                     for c in browser.console_errors
-                    if not (policy_blocked and "net::ERR_FAILED" in c)
+                    if not ((policy_blocked or manual_blocked) and "net::ERR_FAILED" in c)
                 ],
                 failed_requests=[
                     SafetyPolicyEngine.mask_secrets(r, secrets)
                     for r in (*browser.failed_requests, *browser.http_errors)
-                    if not guard.was_blocked(r) and r not in policy_blocked
+                    if not guard.was_blocked(r) and r not in policy_blocked and r not in manual_blocked
                 ],
                 screenshots=[s for s in screenshots if s],
                 summary=summary,
             )
+            if manual is not None:
+                return rep
             REPORTS_DIR.mkdir(parents=True, exist_ok=True)
             (REPORTS_DIR / f"report_{run_id}.json").write_text(rep.model_dump_json(indent=2), encoding="utf-8")
             return rep
@@ -371,12 +386,14 @@ class AuthenticatedMenuExplorer:
             emit({"type": "timeline", "text": "Explore browser launched", "status": "done"})
             browser.navigate(url)
 
+            if manual:
+                manual.before_login(browser.page)
             ok_login, login_err = self._try_auto_login(browser, username, password, secrets, log)
-            live_shot = browser.screenshot(SCREENSHOTS_DIR / f"{run_id}_live.png")
+            live_shot = evidence(SCREENSHOTS_DIR / f"{run_id}_home.png")
             if live_shot:
                 screenshots.append(live_shot)
             if not ok_login:
-                shot = browser.screenshot(SCREENSHOTS_DIR / f"{run_id}_fail.png")
+                shot = evidence(SCREENSHOTS_DIR / f"{run_id}_fail.png")
                 if shot:
                     screenshots.append(shot)
                 return build_report(ExecutionStatus.FAIL, login_err)
@@ -406,6 +423,8 @@ class AuthenticatedMenuExplorer:
                     }
                 )
 
+            if manual:
+                manual.after_login(browser.page)
             # Discover post-login menus & tabs
             queue: list[dict[str, Any]] = []
             visited_keys: set[str] = set()
@@ -423,6 +442,8 @@ class AuthenticatedMenuExplorer:
                     if key in visited_keys or not self._is_safe_menu(label, href, base_host):
                         continue
                     # Tiles are guessed from layout, so hold them to the stricter button rules.
+                    if manual and _UNSAFE_LABEL_RE.search(label):
+                        continue
                     if tile and (_UNSAFE_LABEL_RE.search(label) or tile_count >= 25):
                         continue
                     # In a side list a lone action word ("Approve") is a command, not a page.
@@ -444,7 +465,7 @@ class AuthenticatedMenuExplorer:
                 browser.page.wait_for_timeout(300)
 
             if not queue:
-                shot = browser.screenshot(SCREENSHOTS_DIR / f"{run_id}_incomplete.png")
+                shot = evidence(SCREENSHOTS_DIR / f"{run_id}_incomplete.png")
                 if shot:
                     screenshots.append(shot)
                 return build_report(ExecutionStatus.INCOMPLETE, "No clickable menus or tabs found after login.")
@@ -560,6 +581,9 @@ class AuthenticatedMenuExplorer:
                 if stop_ev.is_set():
                     return build_report(ExecutionStatus.CANCELLED, "Cancelled by user")
 
+                if manual and manual.full:
+                    manual.note("Page limit reached. Some menus may remain.")
+                    break
                 item = queue[idx]
                 idx += 1
                 menus_done += 1
@@ -569,6 +593,7 @@ class AuthenticatedMenuExplorer:
                 before_con = len(browser.console_errors)
                 before_net = len(browser.failed_requests)
                 before_http = len(browser.http_errors)
+                before_big = len(browser.oversized)
 
                 step_ok = True
                 detail = ""
@@ -610,6 +635,8 @@ class AuthenticatedMenuExplorer:
                         opens_new_tab = blank_link or len(ctx.pages) > 1
                         for extra in ctx.pages[1:]:
                             try:
+                                if manual:
+                                    manual.popup(extra, lbl)
                                 browser.close_tab(extra)
                             except Exception:  # noqa: BLE001
                                 pass
@@ -628,6 +655,7 @@ class AuthenticatedMenuExplorer:
                         r
                         for r in browser.failed_requests[before_net:]
                         if own_host(r) and not guard.was_blocked(r) and r not in policy_blocked
+                        and r not in manual_blocked
                     ]
                     sample = str(info.get("sample", ""))
                     if left_host:
@@ -636,6 +664,10 @@ class AuthenticatedMenuExplorer:
                     elif int(info.get("text_len", 0)) < 5:
                         step_ok = False
                         detail = "Blank page rendered"
+                    elif browser.oversized[before_big:]:
+                        step_ok = False
+                        detail = (f"Very large reply ({browser.oversized[before_big]}) cancelled to protect the "
+                                  "browser: the application sends all rows at once (no paging or limit?)")
                     elif _PAGE_ERROR_RE.search(sample):
                         m = _PAGE_ERROR_RE.search(sample)
                         step_ok = False
@@ -716,7 +748,12 @@ class AuthenticatedMenuExplorer:
                 )
                 steps_log.append(rec)
                 log(f"Step {rec.step_number}: {rec.result_summary}")
-                live_shot = browser.screenshot(SCREENSHOTS_DIR / f"{run_id}_live.png")
+                if manual:
+                    if step_ok and not opens_new_tab and not only_expanded and loaded:
+                        manual.capture(browser.page, [i["label"] for i in item.get("path", [])] + [lbl])
+                    elif not step_ok or not loaded or opens_new_tab:
+                        manual.note("Check menu or new tab: " + manual.safe(lbl))
+                live_shot = evidence(SCREENSHOTS_DIR / f"{run_id}_menu_{menus_done:04d}.png")
                 if live_shot:
                     screenshots.append(live_shot)
                 emit(
@@ -745,8 +782,10 @@ class AuthenticatedMenuExplorer:
                 if self.settings.execution.replay_step_delay_sec > 0 and not stop_ev.is_set():
                     stop_ev.wait(self.settings.execution.replay_step_delay_sec)
 
+            if manual and idx < len(queue):
+                manual.note("Scan limit reached. Some menus remain.")
             final_status = ExecutionStatus.PASS if err_count == 0 else ExecutionStatus.FAIL
-            end_shot = browser.screenshot(
+            end_shot = evidence(
                 SCREENSHOTS_DIR / f"{run_id}_{'pass' if final_status == ExecutionStatus.PASS else 'fail'}.png"
             )
             if end_shot:
@@ -762,7 +801,7 @@ class AuthenticatedMenuExplorer:
                 summary += f" Screens showing no data (check if expected): {', '.join(empty_screens[:15])}."
             return build_report(final_status, summary)
         except Exception as exc:  # noqa: BLE001
-            shot = browser.screenshot(SCREENSHOTS_DIR / f"{run_id}_fail.png")
+            shot = evidence(SCREENSHOTS_DIR / f"{run_id}_fail.png")
             if shot:
                 screenshots.append(shot)
             return build_report(ExecutionStatus.ERROR, f"Explore error: {exc}")

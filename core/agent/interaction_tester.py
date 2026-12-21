@@ -282,7 +282,8 @@ class InteractionTester:
     def _exercise(self, browser: BrowserEngine, ctl: dict[str, Any], name: str, screen_url: str) -> FormCheck:
         kind = ctl["kind"]
         title = {"search": f"Search box '{name}'", "select": f"Filter '{name}'", "listbox": f"Filter '{name}'", "checkbox": f"Checkbox '{name}'", "button": f"Button '{name}'"}[kind]
-        before = (len(browser.console_errors), len(browser.http_errors), len(browser.failed_requests))
+        before = (len(browser.console_errors), len(browser.http_errors), len(browser.failed_requests),
+                  len(browser.oversized))
         blocked_before = len(self.guard.blocked)
         page = browser.page
         try:
@@ -334,7 +335,8 @@ class InteractionTester:
             return FormCheck(title, False, f"could not interact: {str(exc).splitlines()[0][:100]}")
 
         blocked = self.guard.blocked[blocked_before:]
-        self._reset(browser, ctl, screen_url, force_reload=bool(blocked), text_before=text_before)
+        too_big = len(browser.oversized) > before[3]  # the screen was cut short: start it afresh
+        self._reset(browser, ctl, screen_url, force_reload=bool(blocked) or too_big, text_before=text_before)
         if blocked:
             method, url = blocked[0].split(" ", 1)
             path = urlsplit(url).path
@@ -373,9 +375,12 @@ class InteractionTester:
             pass
         browser.wait_until_loaded()
 
-    def _assess(self, browser: BrowserEngine, before: tuple[int, int, int], blocked_before: int) -> tuple[bool, str]:
+    def _assess(self, browser: BrowserEngine, before: tuple[int, ...], blocked_before: int) -> tuple[bool, str]:
         if len(self.guard.blocked) > blocked_before:
             return True, ""  # errors shown after we blocked a write are our own doing, not the app's
+        if len(browser.oversized) > before[3]:
+            return False, (f"Very large reply ({browser.oversized[before[3]]}) cancelled to protect the browser: "
+                           "the application sends all rows at once (no paging or limit?)")
         host = (urlsplit(browser.page.url).hostname or "").lower()
         own = lambda s: bool(host) and host in s.lower()  # noqa: E731
         http = [r for r in browser.http_errors[before[1]:] if own(r)]

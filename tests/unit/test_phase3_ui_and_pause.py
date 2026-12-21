@@ -34,8 +34,8 @@ def test_pyside6_main_window_navigation_and_themes() -> None:
     assert app is not None
     win = MainWindow()
     try:
-        assert win.stack.count() == 10
-        for idx in range(10):
+        assert win.stack.count() == 11
+        for idx in range(11):
             win.switch_to(idx)
             assert win.stack.currentIndex() == idx
         win.apply_theme("Light")
