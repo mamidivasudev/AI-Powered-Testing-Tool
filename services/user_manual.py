@@ -53,7 +53,7 @@ def howto(rows, nav):
     """Plain sentences saying what to do on a screen, from its controls (menus shared by every page left out)."""
     def names(items):
         items = list(dict.fromkeys(items))
-        return ', '.join(items[:6]) + (' and more' if len(items) > 6 else '')
+        return ', '.join(items[:6]) + (' and others' if len(items) > 6 else '')
     use = [r for r in rows if r[0].lower() not in nav]
     pick = [r[0] for r in use if r[1] in ('dropdown', 'select-one', 'select-multiple', 'radio')]
     typed = [r[0] for r in use if r[1] in ('text', 'textarea', 'email', 'number', 'tel', 'date', 'password', 'search')]
@@ -76,6 +76,28 @@ def howto(rows, nav):
         elif what:
             lines.append(f'Click {label} to {what}' + (' (on the row you want).' if in_row else '.'))
     return lines[:10]
+
+
+_COUNTER_RE = re.compile(r':\s*\d|\s\d[\d,]*\s*$')
+
+
+def tidy(rows):
+    """Drop what is not a control: counters shown as buttons, and the second entry of a dropdown."""
+    drops = {r[0].lower() for r in rows if r[1] in ('dropdown', 'select-one', 'select-multiple')}
+    out = []
+    for r in rows:
+        label, kind = r[0], r[1]
+        if kind in _BUTTON_KINDS and _COUNTER_RE.search(label):
+            continue  # "Post count : 0" is a number on the page, not a button
+        if label.lower() in drops and kind not in ('dropdown', 'select-one', 'select-multiple', 'checkbox'):
+            continue  # the typing box / arrow of a dropdown already listed
+        out.append(r)
+    return out
+
+
+def plain_title(text):
+    """A menu name without the live number it shows ("Total Complaints : 5049" -> "Total Complaints")."""
+    return re.sub(r'\s*:?\s*\d[\d,]*\s*$', '', text).strip() or text
 
 
 def origin(url):
@@ -114,18 +136,39 @@ MASK = ('input,textarea,select,[contenteditable],iframe,canvas,video,tbody,[role
         '[data-sensitive],[data-private],img,[autocomplete],a[href^="mailto:"],a[href^="tel:"]')
 
 
-def annotate(raw, marks):
-    from PIL import Image, ImageDraw, ImageFont
-    image = Image.open(BytesIO(raw)).convert('RGB')
-    draw = ImageDraw.Draw(image)
-    font = ImageFont.load_default(size=15)
-    for number, x, y in marks:
-        x = max(13, min(image.width-14, int(x)-12))
-        y = max(13, min(image.height-14, int(y)+9))
-        draw.ellipse((x-12, y-12, x+12, y+12), fill='#1346AE', outline='white', width=2)
-        draw.text((x,y), str(number), font=font, fill='white', anchor='mm')
+HILITE = r"""(labels) => {
+ const norm = s => (s||'').replace(/[\u200b-\u200d\ufeff]/g,'').replace(/\s+/g,' ').trim().toLowerCase();
+ const all = [...document.querySelectorAll('a,button,input,select,textarea,[role],[tabindex],li,label,span,div,p,h1,h2,h3,h4')];
+ const out = [];
+ for (const want of labels.map(norm)) {
+   if (!want) continue;
+   let best = null, area = 1e12;
+   for (const e of all) {
+     const r = e.getBoundingClientRect();
+     if (r.width < 6 || r.height < 6 || r.width > innerWidth*0.9) continue;
+     const st = getComputedStyle(e);
+     if (st.visibility === 'hidden' || st.display === 'none') continue;
+     const text = norm(e.getAttribute('aria-label')) === want || norm(e.innerText) === want
+                  || norm(e.getAttribute('placeholder')) === want || norm(e.getAttribute('title')) === want;
+     if (text && r.width*r.height < area) { best = r; area = r.width*r.height; }
+   }
+   if (best) out.push([best.left+scrollX, best.top+scrollY, best.width, best.height]);
+ }
+ return out;
+}"""
+
+
+def annotate(raw, rects):
+    """Draw a coloured frame round each element the section is about."""
+    from PIL import Image, ImageDraw
+    image = Image.open(BytesIO(raw)).convert('RGBA')
+    layer = Image.new('RGBA', image.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(layer)
+    for x, y, w, h in rects:
+        box = (x - 5, y - 4, x + w + 5, y + h + 4)
+        draw.rounded_rectangle(box, radius=6, fill=(255, 193, 7, 60), outline=(230, 81, 0, 255), width=3)
     stream = BytesIO()
-    image.save(stream, 'PNG')
+    Image.alpha_composite(image, layer).convert('RGB').save(stream, 'PNG')
     return stream.getvalue()
 
 
@@ -208,9 +251,9 @@ class Manual:
         if origin(page.url) != self.origin:
             self.note('Skipped external page.')
             return
-        title = ' > '.join(self.safe(x) for x in path)
+        title = ' > '.join(plain_title(self.safe(x)) for x in path)
         try:
-            rows = page.evaluate(INSPECT)
+            rows = tidy(page.evaluate(INSPECT))
             heading = self.safe(page.evaluate("() => document.querySelector('h1,h2,[aria-selected=true]')?.innerText") or '')
             key = (page.url.rstrip('/'), tuple((r[0],r[1]) for r in rows), heading)
             if key in self.seen:
@@ -218,18 +261,25 @@ class Manual:
             if heading and path != ['Sign in'] and heading.lower() not in title.lower() \
                     and not re.match(r'last login|\d', heading, re.IGNORECASE):
                 title += f' ({heading})'  # what the screen calls itself
-            lines = ['Start on the landing page.' if path == ['Home'] else
-                     'Open ' + title.replace(' > New tab', ' in a new tab') + '.']
+            popup = len(path) > 1 and path[-1] != 'New tab' and bool(page.evaluate(
+                "() => !!document.querySelector('[role=dialog],.MuiDialog-root,.MuiModal-root')"))
+            if popup:
+                parent = ' > '.join(title.split(' > ')[:-1])
+                before = {(r[0].lower(), r[1]) for pg in self.pages if pg.title.split(' (')[0] == parent for r in pg.rows}
+                rows = [r for r in rows if (r[0].lower(), r[1]) not in before]  # only what the pop-up adds
+                lines = [f'This opens as a pop-up window on the {parent} screen.']
+            else:
+                lines = ['Start on the landing page.' if path == ['Home'] else
+                         'Menu path: ' + title.replace(' > New tab', ' (opens in a new tab)') + '.']
             if path == ['Sign in']:
                 lines = ['Enter your assigned username and password, then use the sign-in button.']
             if rows:
                 lines.append('Visible controls and how to use them')
-            marks, counts, shown = [], Counter((r[0].lower(), r[1]) for r in rows), set()
+            counts, shown = Counter((r[0].lower(), r[1]) for r in rows), set()
             for label,kind,required,x,y,in_row in rows:
                 if (label.lower(), kind) in shown:
                     continue  # the same control repeated on every table row: list it once
                 shown.add((label.lower(), kind))
-                n = len(marks) + 1
                 guide = {'select-one':'Choose one option', 'select-multiple':'Choose one or more options',
                          'dropdown':'Choose an option from the list',
                          'checkbox':'Tick or clear the box', 'radio':'Select an option',
@@ -241,8 +291,7 @@ class Manual:
                     what = purpose(label)
                     guide = f'Click to {what}' if what and kind in _BUTTON_KINDS else self.safe(kind).capitalize()
                 repeat = ' (shown on every row)' if counts[(label.lower(), kind)] > 1 and in_row else ''
-                lines.append(f"{n}. {self.safe(label)}{' (required)' if required else ''}{repeat} — {guide}")
-                marks.append((n,x,y))
+                lines.append(f"- {self.safe(label)}{' (required)' if required else ''}{repeat} — {guide}")
             image = b''
             if self.images:
                 size = page.evaluate('() => [document.documentElement.scrollWidth,document.documentElement.scrollHeight]')
@@ -250,7 +299,14 @@ class Manual:
                     raw = page.screenshot(full_page=True, scale='css', animations='disabled',
                                           mask=[page.locator(MASK)] if self.mask else [],
                                           mask_color='#D8E1EB', timeout=10000)
-                    image = annotate(raw, marks)
+                    # frame only what this section is about: the menu path just opened
+                    # (every field of the sign-in page)
+                    wanted = [r[0] for r in rows] if path == ['Sign in'] else [x for x in path if x != 'New tab']
+                    try:
+                        rects = page.evaluate(HILITE, wanted)
+                    except Exception:
+                        rects = []
+                    image = annotate(raw, rects)
                 else:
                     self.note('Large screenshot omitted for ' + title)
             self.pages.append(Section(title,'\n'.join(lines),image,
@@ -298,6 +354,11 @@ class Manual:
         for page in self.pages:
             lines = page.text.split('\n')
             extra = howto(page.rows, nav)
+            body = [l for l in lines if not (l.startswith('- ') and any(
+                l[2:].lower().startswith((n + ' — ', n + ' (')) for n in nav))]  # menus: said once, not on every page
+            if body and body[-1] == 'Visible controls and how to use them':
+                body.pop()
+            lines = body
             if first and page.title != 'Sign in' and nav:
                 extra.insert(0, 'Menus on every page: ' + ', '.join(sorted(nav, key=str.lower)).title() + '.')
                 first = False

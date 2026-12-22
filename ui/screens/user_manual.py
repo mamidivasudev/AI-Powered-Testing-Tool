@@ -93,7 +93,7 @@ class ManualScreen(QWidget):
         layout = QVBoxLayout(panel)
         self.name = QLineEdit()
         self.name.setPlaceholderText('Section title')
-        self.preview = QPushButton('View numbered screenshot')
+        self.preview = QPushButton('View screenshot')
         self.text = QPlainTextEdit()
         self.text.setPlaceholderText('Select a captured page to review or edit its instructions.')
         for widget in (self.name,self.preview,self.text):

@@ -77,3 +77,33 @@ def test_recording_becomes_plain_steps_with_expected_result():
     assert '"Mobile"' in s.text and 'Click "Login"' in s.text
     assert 'secret-value' not in s.text and 'pw-123' not in s.text and 'Password' not in s.text
     assert 'Delete' not in s.text and 'Welcome' in s.text
+
+
+def test_screenshot_frames_only_the_described_item():
+    from io import BytesIO
+    from PIL import Image
+    from services.user_manual import annotate
+    buf = BytesIO(); Image.new('RGB', (200, 100), 'white').save(buf, 'PNG')
+    out = Image.open(BytesIO(annotate(buf.getvalue(), [(50, 40, 60, 20)]))).convert('RGB')
+    assert out.getpixel((2, 2)) == (255, 255, 255)           # untouched elsewhere
+    assert out.getpixel((45, 50)) != (255, 255, 255)         # frame drawn round the item
+    assert out.getpixel((80, 50)) != (255, 255, 255)         # light fill inside
+    assert annotate(buf.getvalue(), []) is not None           # nothing to frame: plain picture
+
+
+def test_tidy_and_titles_and_menus_listed_once():
+    from services.user_manual import tidy, plain_title
+    rows = [('Date Filter', 'dropdown', False, 0, 0, False), ('Date Filter', 'text', False, 0, 0, False),
+            ('Date Filter', 'button', False, 0, 0, False), ('Post count : 0', 'button', False, 0, 0, False),
+            ('Registered User: 0', 'button', False, 0, 0, False), ('SEARCH', 'button', False, 0, 0, False)]
+    assert [r[0] for r in tidy(rows)] == ['Date Filter', 'SEARCH']
+    assert plain_title('Total Complaints : 5049') == 'Total Complaints'
+    assert plain_title('Emergency Complaints 0') == 'Emergency Complaints'
+    assert plain_title('Reports') == 'Reports'
+    menus = [(n, 'button', False, 0, 0, False) for n in ('Home', 'Reports', 'Manage Office')]
+    m = Manual('https://example.org/login')
+    m.pages = [Section(f'Page {i}', 'Menu path: x.\nVisible controls and how to use them\n- Home — Button\n- Reports (required) — Button\n- Name — Enter text',
+                       rows=menus + [('Name', 'text', False, 0, 0, False)]) for i in range(4)]
+    m.refine()
+    t = m.pages[1].text
+    assert '- Home' not in t and '- Reports' not in t and '- Name' in t
