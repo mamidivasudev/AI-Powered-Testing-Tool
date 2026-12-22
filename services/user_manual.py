@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import re
 import threading
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -17,12 +18,64 @@ class Section:
     title: str
     text: str
     image: bytes = b""
+    rows: list = field(default_factory=list)  # (label, kind, required, in a table row) of what the picture shows
 
 
-def clean(value):
-    value = re.sub(r'[\x00-\x1f]+', ' ', str(value or ''))
-    value = re.sub(r'\S+@\S+|\b\d{6,}\b', '[hidden]', value)
+def clean(value, hide=False):
+    """Tidy one label. `hide` also replaces e-mail addresses and long numbers (off: the data is test data)."""
+    value = re.sub(r'[\x00-\x1f\u200b-\u200d\ufeff]+', ' ', str(value or ''))
+    if hide:
+        value = re.sub(r'\S+@\S+|\b\d{6,}\b', '[hidden]', value)
     return ' '.join(value.split())[:120]
+
+
+# What a button is for, judged by its label; used for the "how to use this screen" text.
+_PURPOSE = [
+    (r'log ?in|sign ?in', 'sign in'), (r'forgot', 'get help with a forgotten password'),
+    (r'search|find|\bgo\b', 'show the matching results'), (r'reset|clear', 'clear the filters'),
+    (r'export|download|excel|csv|pdf', 'download the data'), (r'print', 'print the page'),
+    (r'\badd\b|\bnew\b|create|register', 'add a new record'),
+    (r'view|detail|show more|more|open|map', 'open more details'),
+    (r'close|cancel|dismiss|back', 'close this window or go back'),
+    (r'next|previous|prev|page', 'move between pages'),
+]
+_BUTTON_KINDS = {'button', 'tab', 'link', 'menuitem'}
+
+
+def purpose(label):
+    for pattern, text in _PURPOSE:
+        if re.search(pattern, label, re.IGNORECASE):
+            return text
+    return ''
+
+
+def howto(rows, nav):
+    """Plain sentences saying what to do on a screen, from its controls (menus shared by every page left out)."""
+    def names(items):
+        items = list(dict.fromkeys(items))
+        return ', '.join(items[:6]) + (' and more' if len(items) > 6 else '')
+    use = [r for r in rows if r[0].lower() not in nav]
+    pick = [r[0] for r in use if r[1] in ('dropdown', 'select-one', 'select-multiple', 'radio')]
+    typed = [r[0] for r in use if r[1] in ('text', 'textarea', 'email', 'number', 'tel', 'date', 'password', 'search')]
+    boxes = [r[0] for r in use if r[1] == 'checkbox']
+    lines = []
+    if pick:
+        lines.append(f'Choose a value in {names(pick)}.')
+    if typed:
+        lines.append(f'Type or pick a value in {names(typed)}.')
+    if boxes:
+        lines.append(f'Tick {names(boxes)} if you need it.')
+    done = set()
+    for label, kind, _required, in_row in ((r[0], r[1], r[2], r[3]) for r in use):
+        if kind not in _BUTTON_KINDS or label.lower() in done:
+            continue
+        done.add(label.lower())
+        what = purpose(label)
+        if kind == 'tab':
+            lines.append(f'Select the {label} tab to see its content.')
+        elif what:
+            lines.append(f'Click {label} to {what}' + (' (on the row you want).' if in_row else '.'))
+    return lines[:10]
 
 
 def origin(url):
@@ -34,16 +87,26 @@ def origin(url):
 
 INSPECT = """() => {
  const rows = [];
+ const clean = (s) => (s || '').replace(/[\\u200b-\\u200d\\ufeff]/g, '').replace(/\\s+/g, ' ').trim();
  for (const e of document.querySelectorAll('input:not([type=hidden]),select,textarea,button,[role=button],[role=tab]')){
    const r=e.getBoundingClientRect();
    if(!r.width || !r.height || getComputedStyle(e).visibility==='hidden') continue;
    const button=e.matches('button,[role=button],[role=tab],input[type=submit],input[type=button]');
-   const name=e.getAttribute('aria-label') || e.labels?.[0]?.innerText ||
-      (button ? e.innerText : '') || e.placeholder || e.name || e.getAttribute('title');
-   if(!name) continue;
-   rows.push([name.slice(0,100),button?(e.getAttribute('role')||'button'):e.type||e.tagName,
-     !!(e.required||e.getAttribute('aria-required')==='true'),r.left+scrollX,r.top+scrollY]);
-   if(rows.length>=60) break;
+   const dropdown=e.getAttribute('aria-haspopup')==='listbox' || !!e.closest('[role=combobox]') || !!e.getAttribute('aria-autocomplete');
+   const near=()=>{ for(let b=e.parentElement,n=0;b&&n<3;b=b.parentElement,n++){
+     const l=b.querySelector('label'); if(l && clean(l.innerText)) return clean(l.innerText); } return ''; };
+   const by=clean((e.getAttribute('aria-labelledby')||'').split(' ').filter((i)=>i&&i!==e.id)
+     .map((i)=>document.getElementById(i)?.innerText||'').join(' '));
+   let name=clean(e.getAttribute('aria-label')) || clean(e.labels?.[0]?.innerText) || by;
+   if(!name && dropdown) name=near();
+   if(!name && button) name=clean(e.innerText);
+   if(!name) name=near() || clean(e.placeholder) || clean(e.name) || clean(e.getAttribute('title'));
+   if(!name || name.length>60) continue;
+   if(button && e.closest('[role=combobox]') && !e.matches('input')) continue;  // a dropdown's own arrow / clear button
+   const kind=dropdown?'dropdown':(button?(e.getAttribute('role')||'button'):e.type||e.tagName);
+   rows.push([name,kind,!!(e.required||e.getAttribute('aria-required')==='true'),r.left+scrollX,r.top+scrollY,
+     !!e.closest('tbody tr,[role=row]')]);
+   if(rows.length>=150) break;
  }
  return rows;
 }"""
@@ -67,10 +130,11 @@ def annotate(raw, marks):
 
 
 class Manual:
-    def __init__(self, url, channel=None, limit=40, images=True, notify=print, stop=None):
+    def __init__(self, url, channel=None, limit=40, images=True, notify=print, stop=None, mask=False):
         self.origin = origin(url)
         self.url, self.channel, self.limit = url, channel, limit
         self.images, self.notify = images, notify
+        self.mask = mask  # True: grey out inputs, tables and images in pictures, and hide e-mails/long numbers in text
         self.stop = stop or threading.Event()
         self.pages, self.notes, self.seen = [], [], set()
         self.login_sent = False
@@ -136,7 +200,7 @@ class Manual:
         for v in self.secrets:
             if v:
                 text = text.replace(v, '[hidden]')
-        return clean(text)
+        return clean(text, self.mask)
 
     def capture(self, page, path):
         if self.full:
@@ -147,35 +211,50 @@ class Manual:
         title = ' > '.join(self.safe(x) for x in path)
         try:
             rows = page.evaluate(INSPECT)
-            key = (page.url, tuple((r[0],r[1]) for r in rows), page.evaluate("() => document.querySelector('h1,h2,[aria-selected=true]')?.innerText"))
+            heading = self.safe(page.evaluate("() => document.querySelector('h1,h2,[aria-selected=true]')?.innerText") or '')
+            key = (page.url.rstrip('/'), tuple((r[0],r[1]) for r in rows), heading)
             if key in self.seen:
                 return
+            if heading and path != ['Sign in'] and heading.lower() not in title.lower() \
+                    and not re.match(r'last login|\d', heading, re.IGNORECASE):
+                title += f' ({heading})'  # what the screen calls itself
             lines = ['Start on the landing page.' if path == ['Home'] else
                      'Open ' + title.replace(' > New tab', ' in a new tab') + '.']
             if path == ['Sign in']:
                 lines = ['Enter your assigned username and password, then use the sign-in button.']
             if rows:
                 lines.append('Visible controls and how to use them')
-            marks = []
-            for i,(label,kind,required,x,y) in enumerate(rows,1):
+            marks, counts, shown = [], Counter((r[0].lower(), r[1]) for r in rows), set()
+            for label,kind,required,x,y,in_row in rows:
+                if (label.lower(), kind) in shown:
+                    continue  # the same control repeated on every table row: list it once
+                shown.add((label.lower(), kind))
+                n = len(marks) + 1
                 guide = {'select-one':'Choose one option', 'select-multiple':'Choose one or more options',
+                         'dropdown':'Choose an option from the list',
                          'checkbox':'Tick or clear the box', 'radio':'Select an option',
                          'password':'Enter your password', 'date':'Choose a date',
                          'email':'Enter an email address', 'number':'Enter a number',
                          'text':'Enter text', 'textarea':'Enter text', 'tel':'Enter a phone number',
-                         'tab':'Select to view the tab'}.get(kind, self.safe(kind).capitalize())
-                lines.append(f"{i}. {self.safe(label)}{' (required)' if required else ''} — {guide}")
-                marks.append((i,x,y))
+                         'tab':'Select to view the tab'}.get(kind)
+                if guide is None:
+                    what = purpose(label)
+                    guide = f'Click to {what}' if what and kind in _BUTTON_KINDS else self.safe(kind).capitalize()
+                repeat = ' (shown on every row)' if counts[(label.lower(), kind)] > 1 and in_row else ''
+                lines.append(f"{n}. {self.safe(label)}{' (required)' if required else ''}{repeat} — {guide}")
+                marks.append((n,x,y))
             image = b''
             if self.images:
                 size = page.evaluate('() => [document.documentElement.scrollWidth,document.documentElement.scrollHeight]')
                 if size[0]*size[1] <= 16000000 and max(size)<=14000:
                     raw = page.screenshot(full_page=True, scale='css', animations='disabled',
-                                          mask=[page.locator(MASK)], mask_color='#D8E1EB', timeout=10000)
+                                          mask=[page.locator(MASK)] if self.mask else [],
+                                          mask_color='#D8E1EB', timeout=10000)
                     image = annotate(raw, marks)
                 else:
                     self.note('Large screenshot omitted for ' + title)
-            self.pages.append(Section(title,'\n'.join(lines),image))
+            self.pages.append(Section(title,'\n'.join(lines),image,
+                [(self.safe(r[0]), r[1], r[2], r[5]) for r in rows]))
             self.seen.add(key)
             self.notify(f'{len(self.pages)}. {title}')
         except Exception as exc:
@@ -205,9 +284,26 @@ class Manual:
             self.pages.clear()
         if not self.pages:
             return []
+        self.refine()
         if ai:
             self.summarize(cfg)
         return self.pages
+
+    def refine(self):
+        """Add a short 'how to use this screen' paragraph to each section."""
+        counts = Counter(l.lower() for p in self.pages for l in {r[0] for r in p.rows if r[1] in _BUTTON_KINDS})
+        # Menus shown on every page; a repeated action button (SEARCH, Close...) is not a menu.
+        nav = {l for l, c in counts.items() if c >= 3 and c >= len(self.pages) / 2 and not purpose(l)}
+        first = True
+        for page in self.pages:
+            lines = page.text.split('\n')
+            extra = howto(page.rows, nav)
+            if first and page.title != 'Sign in' and nav:
+                extra.insert(0, 'Menus on every page: ' + ', '.join(sorted(nav, key=str.lower)).title() + '.')
+                first = False
+            if extra:
+                lines[1:1] = ['How to use this screen', *extra]
+                page.text = '\n'.join(lines)
 
     def summarize(self, cfg):
         from ai.ollama.client import OllamaClient
@@ -229,18 +325,96 @@ class Manual:
             client.close()
 
 
-def recording_section(path):
-    from core.recording.exporters import import_recording_json
-    rec = import_recording_json(Path(path).read_text(encoding='utf-8-sig'))
+def _target(step):
+    fp = step.element_fingerprint or {}
+    if step.sensitive:
+        return 'the protected field'
+    name = clean(fp.get('label') or fp.get('accessible_name') or fp.get('placeholder')
+                 or fp.get('text') or fp.get('name'))
+    return f'"{name}"' if name else 'the highlighted item'
+
+
+def _step_text(step):
+    a, t = step.action, _target(step)
+    if a == 'navigate':
+        path = urlsplit(step.url_after or step.value or '').path.strip('/')
+        return f'Open the "{path}" page.' if path else 'Open the application.'
+    if a == 'fill':
+        return f'Type the required value in {t}.'
+    if a == 'clear_input':
+        return f'Clear {t}.'
+    if a == 'select_option':
+        return f'Choose the required option in {t}.'
+    if a in ('check', 'uncheck'):
+        return f'{"Tick" if a == "check" else "Untick"} {t}.'
+    if a == 'press_key':
+        return f'Press the {step.value or "requested"} key.'
+    if a == 'double_click':
+        return f'Double-click {t}.'
+    if a == 'right_click':
+        return f'Right-click {t}.'
+    if a == 'hover':
+        return f'Move the mouse over {t}.'
+    if a == 'scroll':
+        return 'Scroll down the page.'
+    if a == 'wait_for_text' and step.wait_text:
+        return f'Wait until "{clean(step.wait_text)}" appears.'
+    if a == 'wait_for_element':
+        return f'Wait until {t} appears.'
+    if a in ('switch_tab', 'switch_frame', 'wait_for_url'):
+        return 'Continue in the window that opens.' if a == 'switch_tab' else None
+    if a in ('take_screenshot', 'extract_value', 'set_variable', 'wait_for_url'):
+        return None
+    return f'Click {t}.'
+
+
+def recording_to_section(rec, title=''):
+    """Turn a Recording into plain steps. Typed values are never copied."""
     lines = []
     for s in rec.steps:
         if not s.enabled or s.is_cleanup:
             continue
-        fp = s.element_fingerprint
-        label = 'protected field' if s.sensitive else clean(fp.get('label') or fp.get('accessible_name') or fp.get('placeholder'))
-        action = {'fill':'Enter the requested value in', 'navigate':'Open the application page',
-                  'click':'Click', 'select_option':'Choose an option in'}.get(s.action,s.action.replace('_',' ').capitalize())
-        lines.append(f'{len(lines)+1}. {action} {label or "(review target)"}')
+        text = _step_text(s)
+        if text and (not lines or lines[-1].split('. ', 1)[1] != text):
+            lines.append(f'{len(lines) + 1}. {text}')
     if not lines:
         raise ValueError('No enabled steps')
-    return Section('Recorded workflow', '\n'.join(lines))
+    expected = []
+    for a in getattr(rec, 'assertions', []) or []:
+        if not a.enabled or not a.expected_value:
+            continue
+        kind = str(getattr(a.assertion_type, 'value', a.assertion_type))
+        v = clean(a.expected_value)
+        if kind.startswith('text'):
+            expected.append(f'- The page shows "{v}".')
+        elif kind == 'element_visible':
+            expected.append(f'- "{v}" is visible.')
+        elif kind.startswith('url'):
+            expected.append('- The page address changes to the expected page.')
+    text = '\n'.join(lines)
+    if expected:
+        text += '\n\nExpected result:\n' + '\n'.join(dict.fromkeys(expected))
+    return Section(title or 'Recorded workflow', text)
+
+
+def recording_section(path):
+    from core.recording.exporters import import_recording_json
+    rec = import_recording_json(Path(path).read_text(encoding='utf-8-sig'))
+    return recording_to_section(rec, 'Recorded workflow')
+
+
+def saved_recordings(db):
+    """(test case name, Recording) for each active saved recording."""
+    from core.models import Recording
+    from database.models.entities import RecordingRow, TestCaseRow
+    out = []
+    with db.session() as s:
+        rows = s.query(RecordingRow, TestCaseRow).join(
+            TestCaseRow, TestCaseRow.id == RecordingRow.test_case_id).filter(
+            RecordingRow.is_active.is_(True)).all()
+        for r, tc in rows:
+            try:
+                out.append((tc.name, Recording.model_validate_json(r.json)))
+            except Exception:
+                continue
+    return out

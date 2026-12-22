@@ -24,8 +24,8 @@ class Scan(QThread):
 
     def run(self):
         try:
-            url, channel, limit, images, user, password, ai = self.args
-            scan = Manual(url,channel,limit,images,self.message.emit,self.cancel)
+            url, channel, limit, images, user, password, ai, mask = self.args
+            scan = Manual(url,channel,limit,images,self.message.emit,self.cancel,mask)
             self.sections = scan.scan(self.cfg,user,password,ai)
             self.notes = scan.notes
         except Exception as exc:
@@ -35,9 +35,10 @@ class Scan(QThread):
 
 
 class ManualScreen(QWidget):
-    def __init__(self, settings):
+    def __init__(self, settings, db=None):
         super().__init__()
         self.settings = settings
+        self.db = db
         self.job = None
         self.sections = []
         self.current = -1
@@ -74,12 +75,16 @@ class ManualScreen(QWidget):
         self.images = QCheckBox('Numbered images')
         self.images.setChecked(True)
         self.ai = QCheckBox('Send labels to Ollama')
+        self.mask = QCheckBox('Hide data in pictures')
+        self.mask.setToolTip('Greys out inputs, tables and images, and hides e-mails and long numbers in the text. Off: use test data only.')
         self.ai.setToolTip('Uses the configured Ollama endpoint. Screenshots are not sent.')
         self.start_btn = QPushButton('Scan menus')
         self.stop_btn = QPushButton('Stop')
         self.stop_btn.setEnabled(False)
         self.load_btn = QPushButton('Add recording JSON')
-        row(self.images,self.ai,self.start_btn,self.stop_btn,self.load_btn)
+        self.saved_btn = QPushButton('Add saved recording')
+        self.saved_btn.setToolTip('Pick a recording already saved in this application.')
+        row(self.images,self.mask,self.ai,self.start_btn,self.stop_btn,self.load_btn,self.saved_btn)
 
         split = QSplitter(Qt.Orientation.Horizontal)
         self.listing = QListWidget()
@@ -110,6 +115,7 @@ class ManualScreen(QWidget):
         self.start_btn.clicked.connect(self.start)
         self.stop_btn.clicked.connect(self.stop)
         self.load_btn.clicked.connect(self.load)
+        self.saved_btn.clicked.connect(self.load_saved)
         self.listing.currentRowChanged.connect(self.select)
         self.preview.clicked.connect(self.show_image)
         self.remove.clicked.connect(self.delete)
@@ -136,7 +142,8 @@ class ManualScreen(QWidget):
         if not self.allow_host(self.url.text().strip()):
             return
         args = (self.url.text().strip(),['chrome','msedge',None][self.browser.currentIndex()],
-                self.limit.value(),self.images.isChecked(),self.user.text(),self.password.text(),self.ai.isChecked())
+                self.limit.value(),self.images.isChecked(),self.user.text(),self.password.text(),self.ai.isChecked(),
+                self.mask.isChecked())
         self.password.clear()
         self.reset([])
         self.log.setPlainText('Starting browser…')
@@ -145,6 +152,7 @@ class ManualScreen(QWidget):
         self.job.finished.connect(self.complete)
         self.start_btn.setEnabled(False)
         self.load_btn.setEnabled(False)
+        self.saved_btn.setEnabled(False)
         self.stop_btn.setEnabled(True)
         self.job.start()
 
@@ -172,6 +180,7 @@ class ManualScreen(QWidget):
         self.reset(job.sections)
         self.start_btn.setEnabled(True)
         self.load_btn.setEnabled(True)
+        self.saved_btn.setEnabled(True)
         self.stop_btn.setEnabled(False)
         self.log.appendPlainText(f'{len(self.sections)} sections. Review coverage before exporting.')
         for note in job.notes:
@@ -239,6 +248,30 @@ class ManualScreen(QWidget):
             self.commit()
             self.reset(self.sections+[part])
             self.listing.setCurrentRow(len(self.sections)-1)
+
+    def load_saved(self):
+        from PySide6.QtWidgets import QInputDialog
+        from services.user_manual import saved_recordings, recording_to_section
+        try:
+            found = saved_recordings(self.db) if self.db else []
+        except Exception:
+            found = []
+        if not found:
+            QMessageBox.information(self,'Recording','No saved recordings found. Use "Add recording JSON" instead.')
+            return
+        names = [f'{n} (v{r.version})' for n,r in found]
+        pick,ok = QInputDialog.getItem(self,'Saved recording','Choose a recording:',names,0,False)
+        if not ok:
+            return
+        name,rec = found[names.index(pick)]
+        try:
+            part = recording_to_section(rec,name)
+        except Exception:
+            QMessageBox.warning(self,'Recording','This recording has no enabled steps.')
+            return
+        self.commit()
+        self.reset(self.sections+[part])
+        self.listing.setCurrentRow(len(self.sections)-1)
 
     def write(self):
         self.commit()

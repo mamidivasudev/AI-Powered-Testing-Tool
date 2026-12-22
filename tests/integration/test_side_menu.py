@@ -157,3 +157,21 @@ def test_side_menu_groups_and_tiles_are_all_visited(app_url: str) -> None:
     assert "Delete" not in results and "Logout" not in results
     # "Cards" leaves a full-screen pop-up that ignores Escape: it must be closed before the next menu.
     assert "Reports (1 tables" in results["Reports"] and "Close" not in results
+
+
+def test_manual_covers_a_side_list_and_describes_dropdowns(app_url: str) -> None:
+    from services.user_manual import Manual
+
+    s = AppSettings()
+    s.execution.headless = True
+    s.execution.replay_step_delay_sec = 0.0
+    s.execution.allowed_hosts = [app_url.split("//", 1)[1].split("/", 1)[0]]
+    scan = Manual(app_url.replace("/dashboard", "/reports"), channel=None, limit=20, images=False)
+    pages = scan.scan(s)
+
+    titles = [p.title for p in pages]
+    assert any(t.startswith("Duplicate Posts") for t in titles), titles  # a page name that contains "duplicate"
+    assert not any("Approve" in t for t in titles)  # a lone command word is not a page
+    text = "\n".join(p.text for p in pages)
+    assert "How to use this screen" in text and "Choose a value in" in text and "Officer" in text
+    assert "SEARCH — Click to show the matching results" in text

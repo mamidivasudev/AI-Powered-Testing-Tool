@@ -442,7 +442,7 @@ class AuthenticatedMenuExplorer:
                     if key in visited_keys or not self._is_safe_menu(label, href, base_host):
                         continue
                     # Tiles are guessed from layout, so hold them to the stricter button rules.
-                    if manual and _UNSAFE_LABEL_RE.search(label):
+                    if manual and not side and _UNSAFE_LABEL_RE.search(label):  # a side-list entry is a page name; see below
                         continue
                     if tile and (_UNSAFE_LABEL_RE.search(label) or tile_count >= 25):
                         continue

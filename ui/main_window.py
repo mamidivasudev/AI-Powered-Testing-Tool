@@ -138,7 +138,7 @@ class MainWindow(QMainWindow):
         )
 
         from ui.screens.user_manual import ManualScreen
-        self.user_manual = ManualScreen(self.settings)
+        self.user_manual = ManualScreen(self.settings, db=self.db)
         screens = [
             ("Dashboard", "dashboard", self.dashboard),
             ("AI Test Assistant", "ai_testing", self.ai_testing),
