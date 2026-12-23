@@ -173,5 +173,10 @@ def test_manual_covers_a_side_list_and_describes_dropdowns(app_url: str) -> None
     assert any(t.startswith("Duplicate Posts") for t in titles), titles  # a page name that contains "duplicate"
     assert not any("Approve" in t for t in titles)  # a lone command word is not a page
     text = "\n".join(p.text for p in pages)
-    assert "How to use this screen" in text and "Choose a value in" in text and "Officer" in text
+    assert "What you can do" in text and "choose a value in" in text and "Officer" in text
     assert "SEARCH — Click to show the matching results" in text
+
+
+def test_a_long_list_is_data_not_a_menu(tmp_path):
+    from core.agent import menu_discovery
+    assert menu_discovery._MAX_SIDE_LIST == 30

@@ -145,14 +145,28 @@ class AuthenticatedMenuExplorer:
     def _resolve_menu(browser: BrowserEngine, item: dict[str, Any], timeout: int = 3500):  # type: ignore[no-untyped-def]
         """Locate a menu entry afresh: earlier navigation can make a stored selector stale."""
         if item.get("panel"):  # inside a side panel, positions shift as groups open: go by the text
-            cand = browser.page.locator(item["panel"]).get_by_text(item["label"], exact=True).first
+            matches = browser.page.locator(item["panel"]).get_by_text(item["label"], exact=True)
+            cand = matches.first
             if cand.count() == 0:
                 cand = browser.page.locator(item["selector"]).first
+            elif matches.count() > 1:
+                # The same label can sit in two places (one covered by another entry): take the one a click reaches.
+                for i in range(min(matches.count(), 8)):
+                    other = matches.nth(i)
+                    try:
+                        other.wait_for(state="visible", timeout=300)
+                    except Exception:  # noqa: BLE001
+                        continue
+                    menu_discovery.reveal(browser, other)
+                    if menu_discovery.hittable(other):
+                        cand = other
+                        break
         else:
             cand = browser.page.locator(item["selector"]).first
             if cand.count() == 0 or not cand.is_visible():
                 cand = browser.page.get_by_role(item.get("role", "link"), name=item["label"]).first  # type: ignore[arg-type]
         cand.wait_for(state="visible", timeout=timeout)
+        menu_discovery.reveal(browser, cand)  # a sidebar parked off-screen has to be opened first
         return cand
 
     def _reach(self, browser: BrowserEngine, item: dict[str, Any]):  # type: ignore[no-untyped-def]
@@ -200,7 +214,11 @@ class AuthenticatedMenuExplorer:
 
         user_loc = browser.page.locator(
             'input[type="email"]:visible, input[name*="user" i]:visible, input[name*="email" i]:visible, '
-            'input[id*="user" i]:visible, input[id*="email" i]:visible, input[type="text"]:visible'
+            'input[id*="user" i]:visible, input[id*="email" i]:visible, input[type="text"]:visible, '
+            'input[placeholder*="user" i]:visible, input[placeholder*="email" i]:visible, '
+            'input[placeholder*="phone" i]:visible, input[placeholder*="mobile" i]:visible, '
+            'input[autocomplete="username"]:visible, input[type="tel"]:visible, '
+            'input:not([type]):visible'  # many frameworks leave type off a plain text box
         )
         if username and user_loc.count() > 0:
             browser._highlight_element(user_loc.first, "Fill User")
@@ -599,27 +617,48 @@ class AuthenticatedMenuExplorer:
                 detail = ""
                 opens_new_tab = False
                 only_expanded = False
+                fresh_start = False  # this menu already got a reloaded page: one reload is all it gets
                 try:
                     try:
                         loc = self._reach(browser, item)
                     except Exception:  # noqa: BLE001
                         # An earlier action replaced the view that held this item: start over and walk back.
                         reopen(item.get("path", []))
+                        fresh_start = True
                         loc = self._reach(browser, item)
                     if not menu_discovery.close_popup(browser, loc):
                         reopen(item.get("path", []))  # the pop-up will not close: start over and walk back
+                        fresh_start = True
                         loc = self._reach(browser, item)
+                    menu_discovery.reveal(browser, loc)  # closing a pop-up can slide the sidebar shut again
                     browser._highlight_element(loc, f"Menu: {lbl[:18]}")
                     url_before = browser.page.url
                     # Known up front for links: the new tab itself can register late on a busy machine.
                     blank_link = bool(loc.evaluate("el => el.closest('a')?.target === '_blank'"))
                     try:
-                        loc.click(timeout=self.settings.execution.navigation_timeout_ms)
+                        try:
+                            loc.click(timeout=min(8000, self.settings.execution.navigation_timeout_ms))
+                        except Exception:  # noqa: BLE001
+                            # Another entry of the SAME menu (sliding or overlapping groups) lies over this one: the
+                            # pointer cannot reach it, the entry itself still answers a click.
+                            if not loc.evaluate(
+                                "el => { const r = el.getBoundingClientRect();"
+                                " const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);"
+                                " let box = el.closest('ul'); while (box && box.parentElement && box.parentElement.closest('ul')) box = box.parentElement.closest('ul');"
+                                " box = el.closest('nav,aside,[class*=sidebar],[class*=sidenav]') || box;"
+                                " if (!top || !box || !box.contains(top)) return false;"
+                                " (el.closest('a,button,[role=menuitem],li') || el).click(); return true; }"):
+                                raise
+                            browser.page.wait_for_timeout(400)
                     except Exception:  # noqa: BLE001
                         # A post-login modal / cookie banner may overlay the menu: dismiss once and retry.
                         browser.page.keyboard.press("Escape")
                         browser.page.wait_for_timeout(300)
+                        if manual and not fresh_start:
+                            # Second try from a fresh page: reload, sign in, open the menu groups again, click once more.
+                            reopen(item.get("path", []))
                         loc = self._reach(browser, item)
+                        menu_discovery.reveal(browser, loc)
                         loc.click(timeout=self.settings.execution.navigation_timeout_ms)
                     try:
                         browser.page.wait_for_load_state("domcontentloaded", timeout=5000)
@@ -752,7 +791,7 @@ class AuthenticatedMenuExplorer:
                     if step_ok and not opens_new_tab and not only_expanded and loaded:
                         manual.capture(browser.page, [i["label"] for i in item.get("path", [])] + [lbl])
                     elif not step_ok or not loaded or opens_new_tab:
-                        manual.note("Check menu or new tab: " + manual.safe(lbl))
+                        manual.skipped([i["label"] for i in item.get("path", [])] + [lbl], detail, opens_new_tab)
                 live_shot = evidence(SCREENSHOTS_DIR / f"{run_id}_menu_{menus_done:04d}.png")
                 if live_shot:
                     screenshots.append(live_shot)

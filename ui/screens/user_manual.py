@@ -24,8 +24,8 @@ class Scan(QThread):
 
     def run(self):
         try:
-            url, channel, limit, images, user, password, ai, mask = self.args
-            scan = Manual(url,channel,limit,images,self.message.emit,self.cancel,mask)
+            url, channel, limit, images, user, password, ai, mask, signin = self.args
+            scan = Manual(url,channel,limit,images,self.message.emit,self.cancel,mask,signin)
             self.sections = scan.scan(self.cfg,user,password,ai)
             self.notes = scan.notes
         except Exception as exc:
@@ -72,9 +72,11 @@ class ManualScreen(QWidget):
         self.password.setPlaceholderText('Test password')
         self.password.setEchoMode(QLineEdit.EchoMode.Password)
         row(self.url,self.user,self.password)
-        self.images = QCheckBox('Numbered images')
+        self.images = QCheckBox('Include screenshots')
         self.images.setChecked(True)
         self.ai = QCheckBox('Send labels to Ollama')
+        self.signin = QCheckBox('Include the Sign in page')
+        self.signin.setToolTip('Off: the manual starts after sign-in.')
         self.mask = QCheckBox('Hide data in pictures')
         self.mask.setToolTip('Greys out inputs, tables and images, and hides e-mails and long numbers in the text. Off: use test data only.')
         self.ai.setToolTip('Uses the configured Ollama endpoint. Screenshots are not sent.')
@@ -84,7 +86,7 @@ class ManualScreen(QWidget):
         self.load_btn = QPushButton('Add recording JSON')
         self.saved_btn = QPushButton('Add saved recording')
         self.saved_btn.setToolTip('Pick a recording already saved in this application.')
-        row(self.images,self.mask,self.ai,self.start_btn,self.stop_btn,self.load_btn,self.saved_btn)
+        row(self.images,self.signin,self.mask,self.ai,self.start_btn,self.stop_btn,self.load_btn,self.saved_btn)
 
         split = QSplitter(Qt.Orientation.Horizontal)
         self.listing = QListWidget()
@@ -143,7 +145,7 @@ class ManualScreen(QWidget):
             return
         args = (self.url.text().strip(),['chrome','msedge',None][self.browser.currentIndex()],
                 self.limit.value(),self.images.isChecked(),self.user.text(),self.password.text(),self.ai.isChecked(),
-                self.mask.isChecked())
+                self.mask.isChecked(), self.signin.isChecked())
         self.password.clear()
         self.reset([])
         self.log.setPlainText('Starting browser…')

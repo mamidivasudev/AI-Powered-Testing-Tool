@@ -6,6 +6,9 @@ from xml.sax.saxutils import escape
 from uuid import uuid4
 
 
+from services.user_manual import HEADINGS
+
+
 def figures(section):
     if not section.image:
         return
@@ -43,7 +46,12 @@ def export(folder, title, sections, fmt='Both'):
             for buf,_ in figures(section):
                 doc.add_picture(buf,width=Inches(5.95))
             for line in section.text.splitlines():
-                doc.add_paragraph(line)
+                if line in HEADINGS:
+                    doc.add_heading(line, 2)
+                elif line.startswith('- '):
+                    doc.add_paragraph(line[2:], style='List Bullet')
+                else:
+                    doc.add_paragraph(line)
         doc.save(str(dest/'User_Manual.docx'))
     if fmt in ('Both','PDF'):
         from reportlab.lib.pagesizes import A4
@@ -67,6 +75,10 @@ def export(folder, title, sections, fmt='Both'):
             story.extend([PageBreak(),p(name,18,'#1546A7')])
             for buf,ratio in figures(section):
                 story.extend([Image(buf,width=480,height=480*ratio),Spacer(1,14)])
-            story.extend(p(line) for line in section.text.splitlines())
+            for line in section.text.splitlines():
+                if line in HEADINGS:
+                    story.append(p(line, 13, '#1546A7'))
+                else:
+                    story.append(p('\u2022 ' + line[2:] if line.startswith('- ') else line))
         pdf.build(story,onFirstPage=footer,onLaterPages=footer)
     return dest

@@ -114,8 +114,12 @@ def tiles(browser: BrowserEngine) -> list[dict[str, Any]]:
     return list(browser.page.evaluate(_TILES_JS) or [])
 
 
+_MAX_SIDE_LIST = 30  # a longer column is data (rows of a catalogue), not a menu
+
+
 def side_list(browser: BrowserEngine) -> list[dict[str, Any]]:
-    return list(browser.page.evaluate(_SIDE_LIST_JS) or [])
+    found = list(browser.page.evaluate(_SIDE_LIST_JS) or [])
+    return found if len(found) <= _MAX_SIDE_LIST else []
 
 
 def _common_ancestor(selectors: list[str]) -> str | None:
@@ -152,6 +156,46 @@ def open_side_menu(browser: BrowserEngine) -> list[dict[str, Any]]:
         except Exception:  # noqa: BLE001
             browser.page.keyboard.press("Escape")
     return []
+
+
+def _on_screen(browser: BrowserEngine, loc: Any) -> bool:
+    try:
+        box = loc.bounding_box(timeout=1000)
+        width = browser.page.evaluate("() => window.innerWidth")
+    except Exception:  # noqa: BLE001
+        return True  # cannot tell: do not touch anything
+    return bool(box) and box["x"] + box["width"] > 0 and box["x"] < width
+
+
+def hittable(loc: Any) -> bool:
+    """True when a click at the middle of `loc` would land on it (nothing else sits on top)."""
+    try:
+        return bool(loc.evaluate(
+            "el => { const r = el.getBoundingClientRect(); if (!r.width || !r.height) return false;"
+            " const t = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);"
+            " return !!t && (el.contains(t) || t.contains(el)); }", timeout=1000))
+    except Exception:  # noqa: BLE001
+        return True  # cannot tell: leave the choice as it was
+
+
+def reveal(browser: BrowserEngine, loc: Any) -> bool:
+    """Open a sidebar that slides in from off-screen (overlay layouts close it after every page change).
+
+    True when `loc` can be seen. A menu button that does not help is clicked again, to leave things as they were.
+    """
+    if _on_screen(browser, loc):
+        return True
+    for selector in browser.page.evaluate(_OPENERS_JS) or []:
+        try:
+            button = browser.page.locator(selector).first
+            button.click(timeout=2000)
+            browser.page.wait_for_timeout(600)
+            if _on_screen(browser, loc):
+                return True
+            button.click(timeout=2000)
+        except Exception:  # noqa: BLE001
+            continue
+    return False
 
 
 _DIALOGS = '[role="dialog"]:visible, [aria-modal="true"]:visible, .modal:visible'
