@@ -20,7 +20,7 @@ class Scan(QThread):
         super().__init__(parent)
         self.cfg, self.args = config, args
         self.cancel = threading.Event()
-        self.sections, self.notes = [], []
+        self.sections, self.notes, self.blocked = [], [], []
 
     def run(self):
         try:
@@ -28,6 +28,7 @@ class Scan(QThread):
             scan = Manual(url,channel,limit,images,self.message.emit,self.cancel,mask,signin)
             self.sections = scan.scan(self.cfg,user,password,ai)
             self.notes = scan.notes
+            self.blocked = scan.blocked_assets
         except Exception as exc:
             self.notes = [f'Scan failed ({type(exc).__name__}). Check the URL, dependencies and test login.']
         finally:
@@ -187,7 +188,21 @@ class ManualScreen(QWidget):
         self.log.appendPlainText(f'{len(self.sections)} sections. Review coverage before exporting.')
         for note in job.notes:
             self.log.appendPlainText(note)
+        if job.blocked and not job.sections:
+            self.allow_assets(job.blocked)
         job.deleteLater()
+
+    def allow_assets(self, hosts):
+        """The sign-in may need outside addresses (fonts, speed check): ask, never allow silently."""
+        names = ', '.join(hosts[:6])
+        ask = QMessageBox.question(self,'Allow outside addresses?',
+            f"The scan could not sign in. The page asked for these outside addresses, which are blocked:\n\n{names}\n\n"
+            "They are only read (fonts, scripts, speed check); nothing is sent to them from your data. "
+            "Allow them until the app is closed? Then enter the password again and click Scan menus.")
+        if ask == QMessageBox.StandardButton.Yes:
+            self.settings.execution.allowed_asset_hosts = list(dict.fromkeys(
+                [*self.settings.execution.allowed_asset_hosts, *hosts]))
+            self.log.appendPlainText('Allowed: ' + names + '. Enter the password again and click Scan menus.')
 
     def commit(self):
         if self.current >= 0:

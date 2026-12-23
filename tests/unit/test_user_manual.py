@@ -204,3 +204,12 @@ def test_description_says_each_button_once_and_names_boxes_properly():
     assert tasks.count('click VIEW') + tasks.count('Click VIEW') == 1
     assert 'type in the Search box' in tasks and 'click the Search button' in tasks
     assert 'Rows per page:' not in tasks
+
+
+def test_blocked_outside_addresses_are_reported_for_the_question():
+    import re
+    summary = ('Auto-login did not leave the login page. Not loaded because the host is not in Allowed Asset Hosts: '
+               'fonts.cdnfonts.com, speed.cloudflare.com.')
+    m = re.search(r'Allowed Asset Hosts: (.+?)\.(?:\s|$)', summary)
+    assert [h.strip() for h in m.group(1).split(',')] == ['fonts.cdnfonts.com', 'speed.cloudflare.com']
+    assert Manual('https://example.org/login').blocked_assets == []

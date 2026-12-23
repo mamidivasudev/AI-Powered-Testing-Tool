@@ -325,6 +325,7 @@ class Manual:
         self.url, self.channel, self.limit = url, channel, limit
         self.skipped_items = []
         self.signin = signin
+        self.blocked_assets = []  # outside addresses the safety policy refused (the page may need them to sign in)
         self.images, self.notify = images, notify
         self.mask = mask  # True: grey out inputs, tables and images in pictures, and hide e-mails/long numbers in text
         self.stop = stop or threading.Event()
@@ -505,6 +506,9 @@ class Manual:
         finally:
             self.secrets = ()
             self.signing_in = False
+        m = re.search(r'Allowed Asset Hosts: (.+?)\.(?:\s|$)', result.summary or '')
+        if m:
+            self.blocked_assets = [h.strip() for h in m.group(1).split(',') if re.fullmatch(r'[a-z0-9.-]+', h.strip())]
         if self.stop.is_set():
             self.note('Stopped. This is a partial draft.')
         elif result.status != ExecutionStatus.PASS:
