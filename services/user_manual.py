@@ -242,6 +242,15 @@ def describe(title, rows, nav, first_line=''):
     return purpose_text, ' '.join(say)
 
 
+_GENERIC_TITLES = re.compile(r'^(login|log in|sign ?in|home|dashboard|welcome|index|untitled|document|react app|angular|vite app|loading.*)$', re.IGNORECASE)
+
+
+def app_title(raw):
+    """A product name from a page title, or '' when the title says nothing ("Login", "React App")."""
+    name = ' '.join(re.sub(r'[_]+', ' ', clean(raw)).split())
+    return '' if not name or _GENERIC_TITLES.match(name) else name[:60]
+
+
 def origin(url):
     u = urlsplit(url)
     if u.scheme not in ('http', 'https') or not u.hostname or u.username is not None:
@@ -325,6 +334,7 @@ class Manual:
         self.url, self.channel, self.limit = url, channel, limit
         self.skipped_items = []
         self.signin = signin
+        self.title_login = self.title_app = ''  # page titles seen before / after signing in
         self.blocked_assets = []  # outside addresses the safety policy refused (the page may need them to sign in)
         self.images, self.notify = images, notify
         self.mask = mask  # True: grey out inputs, tables and images in pictures, and hide e-mails/long numbers in text
@@ -337,6 +347,14 @@ class Manual:
     @property
     def full(self):
         return len(self.pages) >= self.limit or self.stop.is_set()
+
+    @property
+    def app_name(self):
+        """What the tested application is called: its page title, else the first part of its address."""
+        if self.title_app or self.title_login:
+            return self.title_app or self.title_login
+        host = (urlsplit(self.url).hostname or '').split('.')
+        return host[0].replace('-', ' ').title() if host and host[0] not in ('www', '') else ''
 
     def skipped(self, path, detail='', new_tab=False):
         """A menu that could not be documented: listed at the end of the manual, scanning goes on."""
@@ -428,6 +446,12 @@ class Manual:
         try:
             rows = tidy(page.evaluate(INSPECT))
             heading = self.safe(page.evaluate("() => document.querySelector('h1,h2,[aria-selected=true]')?.innerText") or '')
+            seen_title = app_title(page.title())
+            if seen_title:
+                if path == ['Sign in']:
+                    self.title_login = seen_title
+                elif not self.title_app:
+                    self.title_app = seen_title
             key = (page.url.rstrip('/'), tuple((r[0],r[1]) for r in rows), heading)
             if key in self.seen:
                 return

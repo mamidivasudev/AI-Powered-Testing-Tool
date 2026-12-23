@@ -20,7 +20,7 @@ class Scan(QThread):
         super().__init__(parent)
         self.cfg, self.args = config, args
         self.cancel = threading.Event()
-        self.sections, self.notes, self.blocked = [], [], []
+        self.sections, self.notes, self.blocked, self.app_name = [], [], [], ''
 
     def run(self):
         try:
@@ -29,6 +29,7 @@ class Scan(QThread):
             self.sections = scan.scan(self.cfg,user,password,ai)
             self.notes = scan.notes
             self.blocked = scan.blocked_assets
+            self.app_name = scan.app_name
         except Exception as exc:
             self.notes = [f'Scan failed ({type(exc).__name__}). Check the URL, dependencies and test login.']
         finally:
@@ -188,6 +189,8 @@ class ManualScreen(QWidget):
         self.log.appendPlainText(f'{len(self.sections)} sections. Review coverage before exporting.')
         for note in job.notes:
             self.log.appendPlainText(note)
+        if job.sections and job.app_name and self.title.text().strip() in ('', 'Application user manual'):
+            self.title.setText(f'{job.app_name} user manual')  # named after what was tested, unless the user typed a title
         if job.blocked and not job.sections:
             self.allow_assets(job.blocked)
         job.deleteLater()

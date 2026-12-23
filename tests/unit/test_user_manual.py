@@ -213,3 +213,16 @@ def test_blocked_outside_addresses_are_reported_for_the_question():
     m = re.search(r'Allowed Asset Hosts: (.+?)\.(?:\s|$)', summary)
     assert [h.strip() for h in m.group(1).split(',')] == ['fonts.cdnfonts.com', 'speed.cloudflare.com']
     assert Manual('https://example.org/login').blocked_assets == []
+
+
+def test_manual_is_named_after_the_application():
+    from services.user_manual import app_title
+    assert app_title('HIMS_ERP_1.0') == 'HIMS ERP 1.0'
+    assert app_title('Rajasthan Road Asset Management System') == 'Rajasthan Road Asset Management System'
+    assert app_title('Login') == '' and app_title('React App') == '' and app_title('') == ''
+    m = Manual('https://gujmarg.satragroup.in/#/Login')
+    assert m.app_name == 'Gujmarg'                      # no useful title: the address says it
+    m.title_login = 'HIMS ERP'
+    assert m.app_name == 'HIMS ERP'
+    m.title_app = 'Road Asset System'
+    assert m.app_name == 'Road Asset System'            # the title after sign-in wins
