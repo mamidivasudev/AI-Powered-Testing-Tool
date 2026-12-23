@@ -180,3 +180,18 @@ def test_manual_covers_a_side_list_and_describes_dropdowns(app_url: str) -> None
 def test_a_long_list_is_data_not_a_menu(tmp_path):
     from core.agent import menu_discovery
     assert menu_discovery._MAX_SIDE_LIST == 30
+
+
+def test_a_covered_menu_item_gets_no_frame(app_url: str) -> None:
+    from playwright.sync_api import sync_playwright
+    from services.user_manual import HILITE
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        page = b.new_page(viewport={"width": 600, "height": 400})
+        page.set_content(
+            "<button id=a style='position:absolute;left:20px;top:20px'>Orders</button>"
+            "<button id=b style='position:absolute;left:200px;top:20px'>Reports</button>"
+            "<div style='position:fixed;left:0;top:0;width:150px;height:100px;background:#fff'></div>")
+        found = page.evaluate(HILITE, ["Orders", "Reports"])
+        b.close()
+    assert len(found) == 1 and found[0][0] > 150  # only Reports: Orders is under the white layer

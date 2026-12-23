@@ -290,6 +290,11 @@ HILITE = r"""(labels) => {
      if (r.width < 6 || r.height < 6 || r.width > innerWidth*0.9) continue;
      const st = getComputedStyle(e);
      if (st.visibility === 'hidden' || st.display === 'none') continue;
+     const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+     if (cx >= 0 && cy >= 0 && cx < innerWidth && cy < innerHeight) {  // a pop-up or layer on top hides it: no frame
+       const top = document.elementFromPoint(cx, cy);
+       if (!top || !(e.contains(top) || top.contains(e))) continue;
+     }
      const text = norm(e.getAttribute('aria-label')) === want || norm(e.innerText) === want
                   || norm(e.getAttribute('placeholder')) === want || norm(e.getAttribute('title')) === want;
      if (text && r.width*r.height < area) { best = r; area = r.width*r.height; }
