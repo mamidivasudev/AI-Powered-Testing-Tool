@@ -162,10 +162,11 @@ def test_repeated_parts_are_left_out_and_names_are_clear():
     m.pages = pages
     m.refine()
     titles = [p.title for p in m.pages]
-    assert 'Home' not in titles and 'Sign in' in titles           # a menus-only page is not a section
-    assert 'are on every page' in m.pages[1].text                 # said once, on the first real section
-    assert '- Name' not in m.pages[2].text and '- Assign' not in m.pages[2].text and '- Assign' not in m.pages[3].text
-    assert '- Close' in m.pages[2].text                             # a pop-up keeps its own Close
+    assert 'Home' in titles and 'Sign in' in titles               # the menus-only page stays, with its picture
+    assert 'landing page' in m.pages[1].text and 'Home, Orders and Reports' in m.pages[1].text
+    assert 'are on every page' not in m.pages[2].text                 # said once, on the first real section
+    assert '- Name' in m.pages[2].text and '- Name' not in m.pages[3].text and '- Assign' not in m.pages[3].text and '- Assign' not in m.pages[4].text
+    assert '- Close' in m.pages[3].text                             # a pop-up keeps its own Close
 
 
 def test_sign_in_page_is_optional():

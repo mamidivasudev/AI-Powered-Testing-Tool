@@ -549,9 +549,17 @@ class Manual:
             lines = [l for l in page.text.split('\n') if not (l.startswith('- ') and any(
                 l[2:].lower().startswith((n + ' — ', n + ' (')) for n in nav))]  # menus: said once, not on every page
             controls = [l for l in lines if l.startswith('- ')]
-            if page.title != 'Sign in' and all(r[0].lower() in nav for r in page.rows) and not popup(page) and not controls:
-                continue  # a page that only shows the menus (Home): the intro says it already
             page.head = lines[0] if lines else ''
+            if page.title != 'Sign in' and all(r[0].lower() in nav for r in page.rows) and not popup(page) and not controls:
+                # A page that only shows the menus (Home): keep it with its picture, say what it is for.
+                names = _list([shown_as.get(n, n) for n in sorted(nav)])
+                page.purpose = 'This is the landing page you see after signing in.'
+                page.tasks = f'Use the menus {names} to move around the application.' if nav else ''
+                page.controls = []
+                page.text = compose(page)
+                intro = ''
+                kept.append(page)
+                continue
             page.purpose, page.tasks = describe(page.title, page.rows, nav, page.head)
             if intro and page.title != 'Sign in':
                 page.purpose = (page.purpose + ' ' + intro).strip()
